@@ -49,11 +49,16 @@ From: python:3.12-bookworm
     rm -rf /var/lib/apt/lists/*
 
     python3 -m pip install --upgrade pip
+    # torch from the CUDA 12.6 index, first. PyPI's default torch is built for CUDA 13,
+    # which dropped Volta (sm_70): Pitzer's and Expanse's V100s would fail with "no
+    # kernel image is available". The install below keeps this torch.
+    pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu126 \
+        "torch==2.9.1" "torchvision==0.24.1"
+    python3 -c "import torch; f = torch._C._cuda_getArchFlags(); assert 'sm_70' in f, f; print('torch', torch.__version__, f)"
+
     pip install --no-cache-dir \
         numpy \
         Pillow \
-        torch \
-        torchvision \
         tqdm \
         pycocotools \
         pybioclip \
@@ -64,8 +69,11 @@ From: python:3.12-bookworm
         pip install --no-cache-dir -r /opt/dinov3/requirements.txt
     fi
 
-    # Fail the build, not the job on the cluster, if a model package doesn't import.
+    # Fail the build, not the job on the cluster, on a dependency conflict (e.g. a
+    # package that wanted a different torch), or if a model package doesn't import.
+    pip check
     PYTHONNOUSERSITE=1 python3 -c "import torch, torchvision, open_clip, bioclip, pycocotools"
+    python3 -c "import torch; f = torch._C._cuda_getArchFlags(); assert 'sm_70' in f, f"
 
     chmod -R a+rX /app/protorcd /opt/dinov3
     chmod 755 /app/protorcd/embed/run_embed.py

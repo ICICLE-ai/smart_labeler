@@ -42,7 +42,14 @@ From: python:3.12-bookworm
     rm -rf /var/lib/apt/lists/*
 
     python3 -m pip install --upgrade pip
-    # One resolve for everything, sam3 included. sam3 pins numpy 1.26; opencv 4.12+
+    # torch from the CUDA 12.6 index, first. PyPI's default torch is built for CUDA 13,
+    # which dropped Volta (sm_70): Pitzer's and Expanse's V100s would fail with "no
+    # kernel image is available". The install below keeps this torch.
+    pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu126 \
+        "torch==2.9.1" "torchvision==0.24.1"
+    python3 -c "import torch; f = torch._C._cuda_getArchFlags(); assert 'sm_70' in f, f; print('torch', torch.__version__, f)"
+
+    # One resolve for everything else, sam3 included. sam3 pins numpy 1.26; opencv 4.12+
     # needs numpy 2, so opencv is pinned to 4.11, the last release on numpy 1.x. Left
     # open, pip backtracked through every opencv down to a 2021 sdist and tried to
     # compile it. --only-binary keeps it from doing that: a conflict fails fast instead.
@@ -51,20 +58,19 @@ From: python:3.12-bookworm
     # Meta's native SAM3 package is what ProtoRCD's detector imports. The checkpoint is
     # gated on Hugging Face and downloaded at runtime: pass HF_TOKEN or mount an HF_HOME
     # cache that already holds it.
-    # sam3 also imports packages it doesn't declare: psutil, and pkg_resources, which
-    # newer setuptools releases drop.
+    # sam3 also imports packages it doesn't declare: psutil, einops (only in its
+    # "notebooks" extra), and pkg_resources, which newer setuptools releases drop.
     pip install --no-cache-dir --only-binary=numpy,opencv-python,opencv-python-headless \
         "numpy==1.26.4" \
         "opencv-python==4.11.0.86" \
         Pillow \
-        torch \
-        torchvision \
         tqdm \
         pyyaml \
         sahi \
         pycocotools \
         huggingface_hub \
         psutil \
+        einops \
         "setuptools<81" \
         "git+https://github.com/facebookresearch/sam3.git"
 
@@ -72,6 +78,8 @@ From: python:3.12-bookworm
     # package sam3 needs but doesn't declare.
     pip check
     PYTHONNOUSERSITE=1 python3 -c "from sam3.model_builder import build_sam3_image_model"
+    # Still the CUDA 12.6 torch (a package needing a newer one would have replaced it).
+    python3 -c "import torch; f = torch._C._cuda_getArchFlags(); assert 'sm_70' in f, f"
 
     chmod -R a+rX /app/protorcd
     chmod 755 /app/protorcd/detect/run_detect.py
