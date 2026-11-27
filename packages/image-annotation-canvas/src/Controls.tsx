@@ -312,24 +312,23 @@ const Controls = (props: {
                props.showLabels ? "Labels shown – click to hide" : "Labels hidden – click to show",
             )}
             <Divider orientation="vertical" flexItem />
-            <Tooltip
-               title="SAM3 Segmentation Assisted Annotation"
-            >
-               <>
-                  <IconButton
-                     disabled={!props.isEditable}
-                     onClick={() => {
-                        setOpenDialog(true);
+            {featureTooltip(
+               "sam3",
+               "SAM3 Segmentation Assisted Annotation",
+               "SAM3",
+               <IconButton
+                  disabled={!props.isEditable}
+                  onClick={() => {
+                     setOpenDialog(true);
+                  }}
+               >
+                  <AutoFixHighIcon
+                     sx={{
+                        color: !isSAM3 ? "black" : "orange",
                      }}
-                  >
-                     <AutoFixHighIcon
-                        sx={{
-                           color: !isSAM3 ? "black" : "orange",
-                        }}
-                     ></AutoFixHighIcon>
-                  </IconButton>
-               </>
-            </Tooltip>
+                  ></AutoFixHighIcon>
+               </IconButton>,
+            )}
          </div>
          {props.sam3loading && (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -350,37 +349,43 @@ const Controls = (props: {
          >
             <DialogTitle sx={{ fontFamily: "system-ui" }}>Segmentation Assisted Annotation (SAM3)</DialogTitle>
             <DialogContent>
-               <TextField
-                  select
-                  fullWidth
-                  label="Mode"
-                  value={mode}
-                  onChange={(e) =>
-                     setMode(e.target.value == "SINGLE_CLICK" ? SAM3_MODES.SINGLE_CLICK : SAM3_MODES.TEXT_PROMPTS)
-                  }
-                  variant="filled"
-                  // Deliberately non-native: the browser's native <select> popup is
-                  // positioned by the OS in screen coordinates, which is a known
-                  // Chromium bug on multi-monitor setups with mixed display scaling
-                  // — the dropdown can render on the wrong monitor entirely. MUI's
-                  // JS-rendered Menu positions itself from the DOM instead, so it
-                  // can't jump screens.
-                  sx={{ mb: 2 }}
-               >
-                  <MenuItem value={SAM3_MODES.SINGLE_CLICK}>Single Click</MenuItem>
-                  <MenuItem value={SAM3_MODES.TEXT_PROMPTS}>Text Prompt</MenuItem>
-               </TextField>
-                  {mode === SAM3_MODES.SINGLE_CLICK ?
-                    <TextField
-                      variant="filled"
-                      autoFocus
-                      fullWidth
-                      label="Label"
-                      value={labelValue}
-                      onChange={(e) => setLabelValue(e.target.value)}
-                      placeholder={"e.g., person, cat"}
-                    /> : (
-                      <TextField
+               {featureTooltip(
+                  "sam3-mode",
+                  mode === SAM3_MODES.SINGLE_CLICK ? "SAM3 Exemplar" : "SAM3 Text Prompt",
+                  mode === SAM3_MODES.SINGLE_CLICK ? "SAM3-Exemplar" : "SAM3-TextPrompt",
+                  <TextField
+                     select
+                     fullWidth
+                     label="Mode"
+                     value={mode}
+                     onChange={(e) =>
+                        setMode(e.target.value == "SINGLE_CLICK" ? SAM3_MODES.SINGLE_CLICK : SAM3_MODES.TEXT_PROMPTS)
+                     }
+                     variant="filled"
+                     // Deliberately non-native: the browser's native <select> popup is
+                     // positioned by the OS in screen coordinates, which is a known
+                     // Chromium bug on multi-monitor setups with mixed display scaling
+                     // — the dropdown can render on the wrong monitor entirely. MUI's
+                     // JS-rendered Menu positions itself from the DOM instead, so it
+                     // can't jump screens.
+                     sx={{ mb: 2 }}
+                  >
+                     <MenuItem value={SAM3_MODES.SINGLE_CLICK}>Single Click</MenuItem>
+                     <MenuItem value={SAM3_MODES.TEXT_PROMPTS}>Text Prompt</MenuItem>
+                  </TextField>,
+               )}
+                  {mode === SAM3_MODES.SINGLE_CLICK ? (
+                     <TextField
+                        variant="filled"
+                        autoFocus
+                        fullWidth
+                        label="Label"
+                        value={labelValue}
+                        onChange={(e) => setLabelValue(e.target.value)}
+                        placeholder={"e.g., person, cat"}
+                     />
+                  ) : (
+                     <TextField
                         variant="filled"
                         autoFocus
                         fullWidth
@@ -388,8 +393,8 @@ const Controls = (props: {
                         label="Text Prompt/s"
                         onChange={(e) => setTextPrompts(e.target.value.split(","))}
                         placeholder="Enter prompts separated by commas"
-                      />
-                    )}
+                     />
+                  )}
                   <Box sx={{ mt: 2, mb: 1 }}>
                      <Typography variant="body2" sx={{ mb: 0.5 }}>Enable SAHI</Typography>
                      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>
@@ -416,17 +421,22 @@ const Controls = (props: {
                         sx={{ mt: 1 }}
                      />
                   )}
-                  <TextField
-                     variant="filled"
-                     fullWidth
-                     label="Detection Confidence"
-                     type="number"
-                     value={detectionConfidence}
-                     onChange={(e) => setDetectionConfidence(Math.min(1, Math.max(0, Number(e.target.value))))}
-                     inputProps={{ min: 0, max: 1, step: 0.05 }}
-                     helperText="Minimum confidence score (0–1) a detection must reach to be kept. Raise this to reduce false positives; lower it to catch more candidates."
-                     sx={{ mt: 2 }}
-                  />
+                  {featureTooltip(
+                     "confidence-rate",
+                     "Detection Confidence",
+                     "ConfidenceRate",
+                     <TextField
+                        variant="filled"
+                        fullWidth
+                        label="Detection Confidence"
+                        type="number"
+                        value={detectionConfidence}
+                        onChange={(e) => setDetectionConfidence(Math.min(1, Math.max(0, Number(e.target.value))))}
+                        inputProps={{ min: 0, max: 1, step: 0.05 }}
+                        helperText="Minimum confidence score (0–1) a detection must reach to be kept. Raise this to reduce false positives; lower it to catch more candidates."
+                        sx={{ mt: 2 }}
+                     />,
+                  )}
                   <TextField
                      variant="filled"
                      fullWidth
