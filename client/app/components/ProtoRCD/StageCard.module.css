@@ -1,0 +1,38 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--mantine-color-body);
+}
+
+.header {
+  padding: var(--mantine-spacing-md) var(--mantine-spacing-lg);
+  border-bottom: rem(1px) solid light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-4));
+}
+
+.status {
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-lg);
+  background-color: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+  border-bottom: rem(1px) solid light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-4));
+}
+
+.body {
+  flex: 1;
+  padding: var(--mantine-spacing-lg);
+}
+
+.footer {
+  padding: var(--mantine-spacing-sm) var(--mantine-spacing-lg);
+  background-color: light-dark(var(--mantine-color-gray-0), var(--mantine-color-dark-6));
+  border-top: rem(1px) solid light-dark(var(--mantine-color-gray-2), var(--mantine-color-dark-4));
+}
+
+.sectionLabel {
+  letter-spacing: rem(0.6px);
+}
+
+/* Accordions sit on the page's grey background or inside a card; keep their items white. */
+.accordionItem {
+  background-color: var(--mantine-color-body);
+}

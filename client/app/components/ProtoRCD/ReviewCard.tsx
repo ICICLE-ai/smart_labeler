@@ -43,7 +43,7 @@ export function ReviewCard({ pipeId, token, sessionId, step }: {
       setOptions((o) => ({ ...o, [key]: e.currentTarget.checked }));
 
    return (
-      <Card withBorder radius="md" p="md">
+      <Card withBorder radius="md" p="md" h="100%">
          <Stack gap="sm">
             <Group justify="space-between">
                <Text fw={700}>{step}. Review in the annotator</Text>

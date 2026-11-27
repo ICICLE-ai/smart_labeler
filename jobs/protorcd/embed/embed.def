@@ -29,6 +29,9 @@ From: python:3.12-bookworm
     export PROTORCD_DINOV3_REPO=/opt/dinov3
     export LC_ALL=C.UTF-8
     export LANG=C.UTF-8
+    # Apptainer mounts $HOME, and Python would load the user's ~/.local packages ahead
+    # of the image's (e.g. a different torch). Only the image's packages are used.
+    export PYTHONNOUSERSITE=1
 
 %post
     # Unprivileged and --fakeroot builds can leave /tmp unwritable inside the image,
@@ -59,6 +62,9 @@ From: python:3.12-bookworm
         pip install --no-cache-dir -r /opt/dinov3/requirements.txt
     fi
 
+    # Fail the build, not the job on the cluster, if a model package doesn't import.
+    PYTHONNOUSERSITE=1 python3 -c "import torch, torchvision, open_clip, bioclip, pycocotools"
+
     chmod -R a+rX /app/protorcd /opt/dinov3
     chmod 755 /app/protorcd/embed/run_embed.py
 
@@ -67,6 +73,6 @@ From: python:3.12-bookworm
 
 %labels
     Maintainer "Brijesh Nanda <brundayogananda.1@osu.edu>"
-    Version "1.0"
+    Version "1.0.1"
     Appname "ProtoRCD Embed"
     Description "ProtoRCD DINOv3 / BioCLIP proposal embeddings keyed by COCO annotation id"

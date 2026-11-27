@@ -31,6 +31,7 @@ from serving.session_manager import SessionError, StaleBatchError
 from .config import Settings
 from .datasets import DatasetError, DatasetStore, public_info
 from .schemas import (
+    AddLabel,
     ClientMessage,
     DatasetInfo,
     DatasetList,
@@ -100,7 +101,8 @@ frozen `split_no_veto` protocol (DINOv3 = background evidence, BioCLIP = species
 2. **Create a session** with `POST /sessions` (seed, batch size, calibration size, `max_rounds`).
 3. **Open the WebSocket** at `websocket_path` (`/ws/sessions/{session_id}`) and loop:
    receive `batch` → show crops → send `submit_labels` → receive `calibrated` / `round_result`
-   and the next `batch`, until `finished`.
+   and the next `batch`, until `finished`. `max_rounds` is a target: `extend_rounds` raises it,
+   and `add_label` adds a class the reviewer did not plan for.
 4. **Validate**: send `request_validation`, label the (blind) sample, send
    `submit_validation`; the reply estimates the accuracy of the auto-decisions. Not happy?
    send `extend_rounds` and keep labelling.
@@ -108,7 +110,7 @@ frozen `split_no_veto` protocol (DINOv3 = background evidence, BioCLIP = species
 
 ### WebSocket protocol
 JSON text frames, each an object with a `type`. Client → server: `submit_labels`,
-`get_state`, `extend_rounds`, `request_validation`, `submit_validation`, `ping`.
+`get_state`, `extend_rounds`, `add_label`, `request_validation`, `submit_validation`, `ping`.
 Server → client: `state`, `batch`, `calibrated`, `round_result`, `finished`,
 `validation_batch`, `validation_result`, `error`, `pong`. On connect the server sends
 `state`, then the pending `batch` and pending `validation_batch` if any, so reconnecting
@@ -425,6 +427,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 events = await run_in_threadpool(live.submit_labels, pending, clean)
             elif isinstance(msg, ExtendRounds):
                 events = await run_in_threadpool(live.extend_rounds, msg.additional_rounds)
+            elif isinstance(msg, AddLabel):
+                events = await run_in_threadpool(live.add_label, msg.name)
             elif isinstance(msg, RequestValidation):
                 events = await run_in_threadpool(live.request_validation, msg.sample_size)
             elif isinstance(msg, SubmitValidation):

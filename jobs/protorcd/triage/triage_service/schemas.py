@@ -104,7 +104,9 @@ class SessionState(BaseModel):
     rule: Optional[dict] = None
     round: int = Field(description="Current review round (in progress while its batch awaits labels)")
     rounds_completed: int
-    max_rounds: int
+    max_rounds: int = Field(description="Round target: the first plan plus every addition")
+    round_plan: List[int] = Field(default_factory=list,
+                                  description="The first round target, then each extend_rounds addition")
     cumulative_reviews: int
     remaining: int = Field(description="Deferred proposals still eligible for review")
     auto_decided: int = Field(description="Proposals Resolved or Cleared so far")
@@ -112,7 +114,7 @@ class SessionState(BaseModel):
     can_extend: bool
     pending_batch: Optional[PendingBatchSummary] = None
     validation: ValidationSummary
-    labels: Optional[Dict[int, str]] = None
+    labels: Optional[Dict[int, str]] = Field(None, description="This session's classes, including any added mid-session")
     config: SessionCreateRequest
     rounds: List["RoundSummary"] = Field(default_factory=list, description="Completed review rounds, oldest first")
     websocket_path: str
@@ -170,10 +172,17 @@ class GetState(BaseModel):
 
 
 class ExtendRounds(BaseModel):
-    """Raise max_rounds. Works while running or after a max_rounds stop."""
+    """Raise the round target. Works while running or after stopping at the target."""
 
     type: Literal["extend_rounds"]
     additional_rounds: int = Field(ge=1, le=1000)
+
+
+class AddLabel(BaseModel):
+    """Add a class to this session under the next free id. Replies with ``state``."""
+
+    type: Literal["add_label"]
+    name: str = Field(min_length=1, max_length=64)
 
 
 class RequestValidation(BaseModel):
@@ -194,7 +203,7 @@ class Ping(BaseModel):
 
 
 ClientMessage = Annotated[
-    Union[SubmitLabels, GetState, ExtendRounds, RequestValidation, SubmitValidation, Ping],
+    Union[SubmitLabels, GetState, ExtendRounds, AddLabel, RequestValidation, SubmitValidation, Ping],
     Field(discriminator="type"),
 ]
 client_message_adapter: TypeAdapter = TypeAdapter(ClientMessage)

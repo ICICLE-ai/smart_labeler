@@ -22,6 +22,9 @@ From: python:3.12-bookworm
     export PYTHONPATH="/app/protorcd:$PYTHONPATH"
     export LC_ALL=C.UTF-8
     export LANG=C.UTF-8
+    # Apptainer mounts $HOME, and Python would load the user's ~/.local packages ahead
+    # of the image's (e.g. a different torch). Only the image's packages are used.
+    export PYTHONNOUSERSITE=1
 
 %post
     # Unprivileged and --fakeroot builds can leave /tmp unwritable inside the image,
@@ -47,12 +50,17 @@ From: python:3.12-bookworm
         sahi \
         opencv-python-headless \
         pycocotools \
-        huggingface_hub
+        huggingface_hub \
+        psutil
 
     # Meta's native SAM3 package (what ProtoRCD's detector imports). The checkpoint is
     # gated on Hugging Face and downloaded at runtime: pass HF_TOKEN or mount an HF_HOME
     # cache that already holds it.
     pip install --no-cache-dir "git+https://github.com/facebookresearch/sam3.git"
+
+    # sam3 imports packages it doesn't declare (psutil was one); fail the build here
+    # rather than the job on the cluster.
+    PYTHONNOUSERSITE=1 python3 -c "from sam3.model_builder import build_sam3_image_model"
 
     chmod -R a+rX /app/protorcd
     chmod 755 /app/protorcd/detect/run_detect.py
@@ -65,6 +73,6 @@ From: python:3.12-bookworm
 
 %labels
     Maintainer "Brijesh Nanda <brundayogananda.1@osu.edu>"
-    Version "1.0"
+    Version "1.0.1"
     Appname "ProtoRCD Detect"
     Description "ProtoRCD SAM3 text-prompt proposals exported as one COCO file"

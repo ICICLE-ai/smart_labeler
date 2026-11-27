@@ -1,6 +1,23 @@
-import { Badge, Box, Button, Card, Group, Kbd, Paper, Progress, SimpleGrid, Stack, Text, Tooltip, UnstyledButton } from "@mantine/core";
-import { IconCheck, IconEraser, IconPaint } from "@tabler/icons-react";
-import { useMemo } from "react";
+import {
+   ActionIcon,
+   Badge,
+   Box,
+   Button,
+   Card,
+   DEFAULT_THEME,
+   Group,
+   Kbd,
+   Paper,
+   Progress,
+   SimpleGrid,
+   Stack,
+   Text,
+   TextInput,
+   Tooltip,
+   UnstyledButton,
+} from "@mantine/core";
+import { IconCheck, IconEraser, IconPaint, IconPlus } from "@tabler/icons-react";
+import { useEffect, useMemo, useState } from "react";
 import type { Proposal } from "./api";
 import type { ImageStore } from "./imageStore";
 import { ProposalCrop } from "./ProposalCrop";
@@ -8,8 +25,18 @@ import type { BatchLabels, LabelClass } from "./useBatchLabels";
 
 export type { LabelClass } from "./useBatchLabels";
 
-const CLASS_COLORS = ["blue", "teal", "orange", "grape", "cyan", "lime", "pink", "indigo", "yellow", "red"];
-export const classColor = (id: number) => (id === 0 ? "gray" : CLASS_COLORS[(id - 1) % CLASS_COLORS.length]);
+const CLASS_COLORS = ["blue", "teal", "orange", "grape", "cyan", "lime", "pink", "indigo", "yellow", "red", "green", "violet"];
+/** A class's Mantine colour: 12 hues, then the same hues in a dark shade, so 24 classes before a repeat. */
+const classShade = (id: number): [string, number] =>
+   id === 0 ? ["gray", 6] : [CLASS_COLORS[(id - 1) % CLASS_COLORS.length], Math.floor((id - 1) / CLASS_COLORS.length) % 2 ? 9 : 6];
+export const classColor = (id: number) => {
+   const [hue, shade] = classShade(id);
+   return shade === 6 ? hue : `${hue}.${shade}`;
+};
+export const classHex = (id: number) => {
+   const [hue, shade] = classShade(id);
+   return DEFAULT_THEME.colors[hue][shade];
+};
 
 /** Classes in palette order, background first; from a triage taxonomy {"1": "deer", ...}. */
 export const classesFromTaxonomy = (taxonomy: Record<string, string> | null | undefined): LabelClass[] => [
@@ -19,27 +46,91 @@ export const classesFromTaxonomy = (taxonomy: Record<string, string> | null | un
       .sort((a, b) => a.id - b.id),
 ];
 
-/** One button per class with its number key; the active class is filled. */
-export function ClassPalette({ classes, labeler, vertical = false }: {
+/**
+ * A box to add a class the reviewer did not plan for. The session's new class list
+ * comes back from the triage service, and the new class is then made active.
+ */
+function AddClass({ classes, labeler, onAdd, compact }: {
+   classes: LabelClass[];
+   labeler: BatchLabels;
+   onAdd: (name: string) => void;
+   compact: boolean;
+}) {
+   const [name, setName] = useState("");
+   const [waitingFor, setWaitingFor] = useState<string | null>(null);
+   const [problem, setProblem] = useState<string | null>(null);
+   const key = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+
+   useEffect(() => {
+      if (!waitingFor) return;
+      const added = classes.find((c) => c.id !== 0 && key(c.name) === waitingFor);
+      if (added) {
+         labeler.setActive(added.id);
+         setWaitingFor(null);
+      }
+   }, [classes, waitingFor, labeler]);
+
+   const submit = () => {
+      const clean = name.trim().replace(/\s+/g, " ");
+      if (!clean) return;
+      if (classes.some((c) => key(c.name) === key(clean))) return setProblem(`"${clean}" is already a class`);
+      setProblem(null);
+      setWaitingFor(key(clean));
+      setName("");
+      onAdd(clean);
+   };
+
+   return (
+      <TextInput
+         size="xs"
+         w={compact ? 180 : undefined}
+         placeholder="Add a class"
+         aria-label="Add a class"
+         maxLength={64}
+         value={name}
+         error={problem}
+         onChange={(e) => {
+            setName(e.currentTarget.value);
+            setProblem(null);
+         }}
+         onKeyDown={(e) => {
+            if (e.key === "Enter") submit();
+         }}
+         rightSection={
+            <ActionIcon size="sm" variant="subtle" onClick={submit} disabled={!name.trim()} aria-label="Add class">
+               <IconPlus size={14} />
+            </ActionIcon>
+         }
+      />
+   );
+}
+
+/** One button per class with its key; the active class is filled. */
+export function ClassPalette({ classes, labeler, vertical = false, onAddClass }: {
    classes: LabelClass[];
    labeler: BatchLabels;
    vertical?: boolean;
+   /** When set, the reviewer can add classes here. */
+   onAddClass?: (name: string) => void;
 }) {
-   const buttons = classes.map((c, index) => (
+   const buttons = classes.map((c) => (
       <Button
          key={c.id}
          size="xs"
          color={classColor(c.id)}
          variant={labeler.active === c.id ? "filled" : "light"}
          onClick={() => labeler.setActive(c.id)}
-         rightSection={index < 10 ? <Kbd size="xs">{index}</Kbd> : null}
+         rightSection={labeler.keys.has(c.id) ? <Kbd size="xs">{labeler.keys.get(c.id)!.toUpperCase()}</Kbd> : null}
          justify={vertical ? "space-between" : undefined}
          fullWidth={vertical}
       >
          {c.name}
       </Button>
    ));
-   return vertical ? <Stack gap={6}>{buttons}</Stack> : <Group gap={6} wrap="wrap"><IconPaint size={16} />{buttons}</Group>;
+   const add = onAddClass && <AddClass classes={classes} labeler={labeler} onAdd={onAddClass} compact={!vertical} />;
+   return vertical
+      ? <Stack gap={6}>{buttons}{add}</Stack>
+      : <Group gap={6} wrap="wrap"><IconPaint size={16} />{buttons}{add}</Group>;
 }
 
 /** Labelled count, progress and the submit button for a batch. */
@@ -79,6 +170,7 @@ export function LabelingGrid({
    submitting,
    submitLabel,
    context,
+   onAddClass,
 }: {
    proposals: Proposal[];
    classes: LabelClass[];
@@ -88,6 +180,7 @@ export function LabelingGrid({
    submitting: boolean;
    submitLabel: string;
    context: number;
+   onAddClass?: (name: string) => void;
 }) {
    const byId = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
 
@@ -96,7 +189,7 @@ export function LabelingGrid({
          <Paper withBorder p="sm" radius="md" style={{ position: "sticky", top: 0, zIndex: 2, background: "white" }}>
             <Stack gap="xs">
                <Group justify="space-between" wrap="wrap">
-                  <ClassPalette classes={classes} labeler={labeler} />
+                  <ClassPalette classes={classes} labeler={labeler} onAddClass={onAddClass} />
                   <Group gap="xs">
                      <Tooltip label="Give every unlabelled proposal the Background label">
                         <Button size="xs" variant="default" onClick={() => labeler.fillRemaining(0)} disabled={labeler.complete}>
@@ -125,7 +218,7 @@ export function LabelingGrid({
                         radius="md"
                         style={{
                            borderWidth: 2,
-                           borderColor: cls ? `var(--mantine-color-${classColor(cls.id)}-6)` : undefined,
+                           borderColor: cls ? classHex(cls.id) : undefined,
                         }}
                      >
                         <Stack gap={4} align="center">

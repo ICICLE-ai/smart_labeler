@@ -1,4 +1,6 @@
-from pydantic import BaseModel, Field, ConfigDict
+import re
+
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 from typing import Optional, List, Any
 
 
@@ -393,26 +395,48 @@ class _HPCResources(BaseModel):
     max_minutes: int = Field(210, ge=1)
 
 
+_LOG_LEVEL = r"^(DEBUG|INFO|WARNING|ERROR)$"
+
+
 class ProtoRCDDetectJobRequest(_HPCResources):
+    """Every option of jobs/protorcd/detect/run_detect.py (paths are on `system`)."""
     name: str = "ProtoRCD proposals"
     system: str
     imageDir: str = Field(description="Image directory on `system` (searched recursively)")
     outputDir: str = Field(description="Archive directory; receives proposals.coco.json")
-    # One token: Tapis joins app args into a command line.
-    text_prompt: str = Field("visual", pattern=r"^[A-Za-z0-9_\-]+$")
+    # One or more SAM3 prompts. Older records hold a single string.
+    text_prompt: List[str] = Field(default_factory=lambda: ["visual"], min_length=1)
     confidence_threshold: float = Field(0.2, ge=0, le=1)
     score_threshold: float = Field(0.4, ge=0, le=1)
     nms_iou_threshold: float = Field(0.4, ge=0, le=1)
     batch_size: int = Field(4, ge=1, le=256)
     use_sahi: bool = False
     crop_size: int = Field(1008, ge=64)
-    overlap: float = Field(0.25, ge=0, lt=1)
+    overlap: float = Field(0.25, ge=0, lt=1, description="Tile overlap, used for whichever of overlap_h/overlap_w is unset")
+    overlap_h: Optional[float] = Field(None, ge=0, lt=1)
+    overlap_w: Optional[float] = Field(None, ge=0, lt=1)
+    min_box_size: Optional[int] = Field(None, ge=1, description="Drop boxes narrower or shorter than this (px)")
+    max_box_size: Optional[int] = Field(None, ge=1, description="Drop boxes wider or taller than this (px)")
+    containment_thresh: float = Field(0.85, ge=0, le=1, description="SAHI merge: drop a box mostly inside another")
+    area_ratio_thresh: float = Field(0.6, ge=0, le=1, description="SAHI merge: ...when it is at most this fraction of the other's area")
     return_masks: bool = False
+    compile_model: bool = False
+    config_path: str = Field("", description="Optional ProtoRCD SAM3 YAML config on `system`; the options above override it")
+    overwrite: bool = Field(False, description="Ignore an existing checkpoint and start over")
+    keep_partial: bool = Field(False, description="Keep the checkpoint file after the COCO file is written")
+    log_level: str = Field("INFO", pattern=_LOG_LEVEL)
 
     model_config = ConfigDict(extra="ignore")
 
+    @field_validator("text_prompt", mode="before")
+    @classmethod
+    def _prompts(cls, v):
+        items = [v] if isinstance(v, str) else list(v or [])
+        return [p.strip() for p in items if isinstance(p, str) and p.strip()]
+
 
 class ProtoRCDEmbedJobRequest(_HPCResources):
+    """Every option of jobs/protorcd/embed/run_embed.py (paths are on `system`)."""
     name: str = "ProtoRCD embeddings"
     system: str
     imageDir: str
@@ -421,10 +445,71 @@ class ProtoRCDEmbedJobRequest(_HPCResources):
     models: List[str] = Field(default_factory=lambda: ["dinov3", "bioclip"])
     region: str = Field("box", pattern=r"^(box|mask)$")
     batch_size: int = Field(16, ge=1, le=512)
+    device: str = Field("cuda", pattern=r"^(cuda|cpu)$")
     dtype: str = Field("float32", pattern=r"^(float32|float16)$")
     dinov3_model_size: str = Field("hugeplus", pattern=r"^(small|base|large|hugeplus)$")
     dinov3_image_size: int = Field(1024, ge=64)
     dinov3_weights: str = Field("", description="DINOv3 checkpoint path on `system` (optional)")
+    svd_components: int = Field(500, ge=1, description="Positional-debiasing SVD rank (DINOv3 debiased only)")
+    overwrite: bool = Field(False, description="Recompute even if the output file already exists")
+    log_level: str = Field("INFO", pattern=_LOG_LEVEL)
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class ProtoRCDClusterSettings(BaseModel):
+    """Slurm and Apptainer settings for running a stage with a script instead of Tapis."""
+    account: str = Field("", pattern=r"^[A-Za-z0-9_.\-]*$", description="Slurm account (-A)")
+    partition: str = Field("", pattern=r"^[A-Za-z0-9_.,\-]*$", description="Slurm partition; empty for the cluster default")
+    gpus: int = Field(1, ge=0, le=16, description="GPUs per node")
+    # Each extra option is one Slurm flag, e.g. --qos=normal or --constraint=a100.
+    extra_options: List[str] = Field(default_factory=list)
+    # Run before anything else, e.g. `module load singularitypro`.
+    modules: List[str] = Field(default_factory=list)
+    image: str = Field("", description="Container: oras://, docker://, library:// or https:// URI, or a .sif path "
+                                       "on the cluster; empty for the default image")
+    sif_dir: str = Field("$HOME/.protorcd/images", pattern=r"^[A-Za-z0-9_./~${}\-]+$",
+                         description="Where pulled images are cached on the cluster")
+
+    model_config = ConfigDict(extra="ignore")
+
+    @field_validator("extra_options", mode="before")
+    @classmethod
+    def _flags(cls, v):
+        items = [x.strip() for x in (v or []) if isinstance(x, str) and x.strip()]
+        for x in items:
+            if not re.fullmatch(r"--?[A-Za-z][\w-]*(=[\w.,:/+@%=-]+)?", x):
+                raise ValueError(f"Not a Slurm option: {x!r} (expected e.g. --qos=normal)")
+        return items
+
+    @field_validator("modules", mode="before")
+    @classmethod
+    def _modules(cls, v):
+        items = [x.strip() for x in (v or []) if isinstance(x, str) and x.strip()]
+        for x in items:
+            if not re.fullmatch(r"module (load|unload|use|purge|swap|reset)( [\w./+:@-]+)*", x):
+                raise ValueError(f"Only `module ...` commands are allowed here: {x!r}")
+        return items
+
+    @field_validator("image")
+    @classmethod
+    def _image(cls, v):
+        v = v.strip()
+        if v and not re.fullmatch(r"((oras|docker|library|https?)://[\w./:@+-]+|/[\w./+-]+\.sif)", v):
+            raise ValueError("Expected an oras://, docker://, library:// or https:// URI, or an absolute .sif path")
+        return v
+
+
+class ProtoRCDScriptPath(BaseModel):
+    script_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")
+    name: str
+
+
+class ProtoRCDScriptRequest(BaseModel):
+    """A stage's job configuration plus the cluster settings, rendered as scripts."""
+    stage: str = Field(pattern=r"^(detect|embed)$")
+    config: dict
+    cluster: ProtoRCDClusterSettings = Field(default_factory=ProtoRCDClusterSettings)
 
     model_config = ConfigDict(extra="ignore")
 

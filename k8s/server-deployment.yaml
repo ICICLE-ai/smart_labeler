@@ -38,13 +38,13 @@ data:
   SMART_LABELER_PROPOSAL_GENERATION_IMAGE: "https://icicleai.tapis.io/v3/files/postits/redeem/3f6e5208-2a08-4b7a-b885-035fbe8a5390-010"
   SMART_LABELER_CLASSIFICATION_IMAGE: "https://icicleai.tapis.io/v3/files/postits/redeem/2f415522-f511-4b45-b9b7-660554df5ef4-010"
 
-  # ProtoRCD detection (jobs/protorcd). Build the two .sif images from
-  # jobs/protorcd/{detect,embed}/*.def and point these at them; register the
-  # Tapis apps under the ids below (or override the ids).
-  SMART_LABELER_PROTORCD_DETECT_IMAGE: "<PROTORCD_DETECT_SIF_URL>"
-  SMART_LABELER_PROTORCD_EMBED_IMAGE: "<PROTORCD_EMBED_SIF_URL>"
-  PROTORCD_DETECT_APP_ID: "protorcd_detect"
-  PROTORCD_EMBED_APP_ID: "protorcd_embed"
+  # ProtoRCD detection (jobs/protorcd). Singularity-runtime Tapis apps whose
+  # containerImage is oras://ghcr.io/icicle-ai/protorcd-{detect,embed}:<tag>;
+  # a new image is a new app version, bumped here.
+  PROTORCD_DETECT_APP_ID: "protorcd-detect"
+  PROTORCD_DETECT_APP_VERSION: "1.0.0"
+  PROTORCD_EMBED_APP_ID: "protorcd-embed"
+  PROTORCD_EMBED_APP_VERSION: "1.0.0"
   # The triage service (jobs/protorcd/triage). TRIAGE_SERVICE_URL is how this
   # server reaches it (an in-cluster Service is fine); TRIAGE_PUBLIC_URL is how
   # browsers reach its WebSocket, and defaults to TRIAGE_SERVICE_URL.

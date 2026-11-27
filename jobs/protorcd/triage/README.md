@@ -7,11 +7,11 @@ batches of proposals to the reviewer until the round budget is spent.
 
 | Path | What |
 |---|---|
-| `protorcd_pipeline/triage/` | ProtoRCD triage core, copied unchanged (`accd349`). Pure numpy + scikit-learn. |
-| `serving/` | ProtoRCD `session_manager.py` (worker thread + label queue) and `crops.py`, copied unchanged |
-| `triage_service/` | Ours: FastAPI app, WebSocket protocol, datasets, journals, validation, export |
-| `tests/` | End-to-end tests over synthetic stage-1/2 files |
-| `Dockerfile`, `k8s/triage-service.yaml` | Container and an NRP deployment template |
+| [`protorcd_pipeline/triage/`](protorcd_pipeline/triage/README.md) | ProtoRCD triage core, copied unchanged (`accd349`). Pure numpy + scikit-learn. |
+| [`serving/`](serving/README.md) | ProtoRCD `session_manager.py` (worker thread + label queue) and `crops.py`, copied unchanged |
+| [`triage_service/`](triage_service/README.md) | Ours: FastAPI app, WebSocket protocol, datasets, journals, validation, export |
+| [`tests/`](tests/README.md) | End-to-end tests over synthetic stage-1/2 files |
+| `Dockerfile`, [`k8s/`](k8s/README.md) | Container and an NRP deployment template |
 
 ## Run it
 
@@ -73,7 +73,8 @@ Session events are broadcast to every client connected to the session. `error` a
 | Client → server | Fields | Effect |
 |---|---|---|
 | `submit_labels` | `batch_id`, `labels {proposal_id: label}` | Answer the pending batch (all of it). `0` = background. |
-| `extend_rounds` | `additional_rounds` | Raise `max_rounds`, while running or after a `max_rounds` stop |
+| `extend_rounds` | `additional_rounds` | Raise the round target (`max_rounds`), while running or after stopping at it. `state.round_plan` lists the first target and each addition |
+| `add_label` | `name` | Add a class to this session under the next free id. Rejected if empty or a duplicate (case-insensitive, `background` included). Replies with `state`, whose `labels` include it |
 | `request_validation` | `sample_size` | Random blind sample of auto-decided proposals |
 | `submit_validation` | `validation_id`, `labels` | Your labels for that sample |
 | `get_state` / `ping` | | Reply with `state` / `pong` |
@@ -109,7 +110,8 @@ taxonomy) returns `error` and consumes nothing.
 ## How to decide when to stop
 
 The paper's 80% figure came from ground truth, which a live session doesn't have. So
-the session runs a **user-chosen `max_rounds`**, and the reviewer then **validates**:
+the session runs to a **user-chosen round target (`max_rounds`)**, which can be raised at
+any time, and the reviewer then **validates**:
 
 - **Use the validation result, not per-round numbers.** Review batches are drawn only
   from *deferred* proposals, so the rule never auto-decided anything the reviewer labels

@@ -8,8 +8,12 @@ whenever it needs labels. This module adds what a long-lived NRP deployment need
   ``<data_dir>/sessions/<id>.json``. The triage is deterministic for a given pool, seed
   and label sequence, so a session is restored after a pod restart by replaying the
   journal into a fresh ManagedSession -- no NumPy state is persisted.
-* **Extending rounds.** ``max_rounds`` can be raised while the session runs, or after it
-  stopped at its budget (by rebuilding it from the journal with the larger budget).
+* **Extending rounds.** ``max_rounds`` is a target, not a hard limit: it can be raised
+  while the session runs, or after it stopped there (by rebuilding it from the journal
+  with the larger budget). ``round_plan`` records the first target and each addition.
+* **Adding classes.** The reviewer can add a class mid-session. The session keeps its
+  own copy of the taxonomy in the journal, so the dataset (and other sessions on it) is
+  untouched. The triage core takes any positive class id, so nothing else changes.
 * **Validation.** A blind spot check of auto-decided proposals estimates how accurate the
   Resolve/Clear decisions are. Validation labels are recorded for the export but are NOT
   added to the support set, so the triage stays the paper's algorithm.
@@ -148,7 +152,12 @@ class LiveSession:
 
     @property
     def taxonomy(self) -> Optional[Dict[str, str]]:
-        return self.dataset.info.get("labels")
+        # Journals written before classes could be added fall back to the dataset's.
+        return self.journal.get("labels", self.dataset.info.get("labels"))
+
+    @property
+    def round_plan(self) -> List[int]:
+        return self.journal.get("round_plan") or [int(self.journal["config"]["max_rounds"])]
 
     def save(self) -> None:
         self.service.write_journal(self.journal)
@@ -237,6 +246,7 @@ class LiveSession:
             "round": base["round"],
             "rounds_completed": len(self.journal["rounds"]),
             "max_rounds": self.journal["config"]["max_rounds"],
+            "round_plan": self.round_plan,
             "cumulative_reviews": base["cumulative_reviews"],
             "remaining": base["remaining"],
             "auto_decided": len(self.managed.session.auto_indices_kept),
@@ -339,6 +349,7 @@ class LiveSession:
             # Worker still running: it re-reads max_rounds before every round.
             log.info("session %s: max_rounds %d -> %d (worker still running)", self.session_id, old_max, new_max)
             self.managed.max_rounds = new_max
+            self.journal["round_plan"] = self.round_plan + [int(additional)]
             self.journal["config"]["max_rounds"] = new_max
             self.save()
             return [self.state_message()]
@@ -355,9 +366,28 @@ class LiveSession:
             self.restoring = False
         old, self.managed = self.managed, managed
         old.close()
+        self.journal["round_plan"] = self.round_plan + [int(additional)]
         self.journal["config"] = config
         self.save()
         return self._after_phase()
+
+    # ---- classes -------------------------------------------------------------- #
+    def add_label(self, name: str) -> List[dict]:
+        """Add a class to this session's taxonomy under the next free id."""
+        name = " ".join(name.split())
+        if not name:
+            raise InvalidLabels("a class name cannot be empty")
+        taxonomy = dict(self.taxonomy or {})
+        taken = {v.casefold() for v in taxonomy.values()} | {"background"}
+        if name.casefold() in taken:
+            raise InvalidLabels(f"there is already a class named {name!r}")
+        used = [int(v) for sub in self.journal["submissions"] for v in sub["labels"].values()]
+        new_id = max([0, *map(int, taxonomy), *used]) + 1
+        taxonomy[str(new_id)] = name
+        self.journal["labels"] = taxonomy
+        self.save()
+        log.info("session %s: class %d %r added (%d classes now)", self.session_id, new_id, name, len(taxonomy))
+        return [self.state_message()]
 
     # ---- decisions ----------------------------------------------------------- #
     def auto_predictions(self) -> Dict[int, int]:
@@ -560,6 +590,8 @@ class SessionService:
             "dataset_id": req.dataset_id,
             "created": _now(),
             "config": req.model_dump(),
+            "round_plan": [req.max_rounds],
+            "labels": dataset.info.get("labels"),
             "submissions": [],
             "rounds": [],
             "validations": [],

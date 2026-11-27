@@ -311,3 +311,50 @@ def test_openapi_documents_http_and_websocket(make_client):
     client_types = {v["properties"]["type"]["const"] for v in proto["client_messages"]["$defs"].values()
                     if "type" in v.get("properties", {})}
     assert {"submit_labels", "extend_rounds", "request_validation", "submit_validation"} <= client_types
+
+
+def test_add_label_mid_session_and_round_plan(make_client, data, settings):
+    gt = data["gt"]
+    client = make_client()
+    dataset_id = upload(client, data).json()["dataset_id"]
+    state = create_session(client, dataset_id, max_rounds=1)
+    sid = state["session_id"]
+    assert state["round_plan"] == [1]
+    with client.websocket_connect(f"/ws/sessions/{sid}") as ws:
+        ws.receive_json()
+        batch = ws.receive_json()
+
+        ws.send_json({"type": "add_label", "name": "  river   otter "})
+        state = recv_until(ws, "state")[0]["state"]
+        new_id = max(int(k) for k in TAXONOMY) + 1
+        assert state["labels"][str(new_id)] == "river otter"
+        for name in ("River Otter", "background", "   "):
+            ws.send_json({"type": "add_label", "name": name})
+            assert ws.receive_json()["code"] == "invalid_labels"
+
+        # the new class is accepted in a submission
+        labels = {str(p["proposal_id"]): gt[p["proposal_id"]] for p in batch["proposals"]}
+        labels[str(batch["proposals"][0]["proposal_id"])] = new_id
+        ws.send_json({"type": "submit_labels", "batch_id": batch["batch_id"], "labels": labels})
+        batch, _ = recv_until(ws, "batch")
+        answer(ws, batch, gt)
+        finished, _ = recv_until(ws, "finished")
+        assert finished["reason"] == "max_rounds"
+        state = recv_until(ws, "state")[0]["state"]
+        assert (state["rounds_completed"], state["max_rounds"]) == (1, 1)
+
+        # past the target: add rounds, and the target accumulates
+        ws.send_json({"type": "extend_rounds", "additional_rounds": 2})
+        batch, _ = recv_until(ws, "batch")
+        assert batch["round"] == 2
+        state = recv_until(ws, "state")[0]["state"]
+        assert state["max_rounds"] == 3 and state["round_plan"] == [1, 2]
+
+    # both survive a restart
+    restarted = make_client(replace(settings))
+    with restarted.websocket_connect(f"/ws/sessions/{sid}") as ws:
+        state = ws.receive_json()["state"]
+        assert state["labels"][str(new_id)] == "river otter"
+        assert state["round_plan"] == [1, 2] and state["max_rounds"] == 3
+    names = {c["id"]: c["name"] for c in restarted.get(f"/sessions/{sid}/export").json()["categories"]}
+    assert names[new_id] == "river otter"

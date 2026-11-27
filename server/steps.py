@@ -1,5 +1,8 @@
 import os
 
+import protorcd_scripts
+from bind_inputs import localize_file_inputs
+
 from db import *
 from utils import (
     get_gpu_queue,
@@ -312,20 +315,17 @@ class ObjectClassification:
         return res
 
 
-SMART_LABELER_PROTORCD_DETECT_IMAGE = os.getenv("SMART_LABELER_PROTORCD_DETECT_IMAGE")
-SMART_LABELER_PROTORCD_EMBED_IMAGE = os.getenv("SMART_LABELER_PROTORCD_EMBED_IMAGE")
-
 # Where each ProtoRCD job writes inside its output (archive) directory.
-PROTORCD_PROPOSALS_FILE = "proposals.coco.json"
+PROTORCD_PROPOSALS_FILE = protorcd_scripts.PROPOSALS_FILE
+protorcd_embedding_file = protorcd_scripts.embedding_file
 
 
-def protorcd_embedding_file(model, region):
-    """File name jobs/protorcd/embed/run_embed.py writes for one model."""
-    return f"{model}_{region}.npz"
-
-
-def _protorcd_job(digid, body, *, app, name, description, sif, sif_target, mounts, app_args):
+def _protorcd_job(digid, body, *, app, name, description, mounts, app_args):
     """Tapis job body shared by both ProtoRCD stages.
+
+    The apps use the Singularity runtime with an oras://ghcr.io image as their
+    containerImage, so Apptainer pulls the image itself and keeps it in the user's
+    own cache; nothing is staged for it here.
 
     `mounts` is a list of (input name, Tapis directory, container dir); each is
     staged into the job directory and bind-mounted at /<container dir>.
@@ -346,21 +346,12 @@ def _protorcd_job(digid, body, *, app, name, description, sif, sif_target, mount
         "archiveSystemDir": body["outputDir"],
         "fileInputs": [
             {
-                "name": "container SIF",
-                "envKey": "sifpath",
+                "name": input_name,
                 "autoMountLocal": True,
-                "sourceUrl": sif,
-                "targetPath": sif_target,
-            },
-            *[
-                {
-                    "name": input_name,
-                    "autoMountLocal": True,
-                    "sourceUrl": f"tapis://{system}{directory}",
-                    "targetPath": target,
-                }
-                for input_name, directory, target in mounts
-            ],
+                "sourceUrl": f"tapis://{system}{directory}",
+                "targetPath": target,
+            }
+            for input_name, directory, target in mounts
         ],
         "parameterSet": {
             "appArgs": [{"name": f"arg {i}", "arg": str(a)} for i, a in enumerate(app_args)],
@@ -369,7 +360,11 @@ def _protorcd_job(digid, body, *, app, name, description, sif, sif_target, mount
                 {"name": "slurm account", "arg": f"-A {get_slurmaccount(digid)}"},
                 {"name": "job name", "arg": "--job-name=protorcd"},
             ],
-            "containerArgs": [{"name": "binding", "arg": "--bind " + ",".join(binds)}],
+            "containerArgs": [
+                # GPU access inside the container; harmless if the app already passes it.
+                {"name": "gpu", "arg": "--nv"},
+                {"name": "binding", "arg": "--bind " + ",".join(binds)},
+            ],
             "archiveFilter": {"includeLaunchFiles": False},
         },
     }
@@ -390,33 +385,18 @@ class ProtoRCDDetect:
 
     @staticmethod
     def run(digid, token, body, secret):
-        args = [
-            "--image_dir", "/images",
-            "--output", f"/output/{PROTORCD_PROPOSALS_FILE}",
-            "--text_prompt", body["text_prompt"],
-            "--confidence_threshold", body["confidence_threshold"],
-            "--score_threshold", body["score_threshold"],
-            "--nms_iou_threshold", body["nms_iou_threshold"],
-            "--batch_size", body["batch_size"],
-        ]
-        if body.get("use_sahi"):
-            args += ["--use_sahi", "--crop_size", body["crop_size"],
-                     "--overlap_h", body["overlap"], "--overlap_w", body["overlap"]]
-        if body.get("return_masks"):
-            args.append("--return_masks")
-
         data = _protorcd_job(
             digid, body,
             app="protorcd_detect",
             name="ProtoRCD proposals",
             description="ProtoRCD stage 1: SAM3 proposals exported as COCO",
-            sif=SMART_LABELER_PROTORCD_DETECT_IMAGE,
-            sif_target="protorcd_detect.sif",
-            mounts=[("images", body["imageDir"], "images")],
-            app_args=args,
+            mounts=protorcd_scripts.detect_mounts(body),
+            app_args=protorcd_scripts.detect_args(body),
         )
         # The SAM3 checkpoint is gated on Hugging Face.
         apply_hf_token(data, secret)
+        # Inputs already on the exec system are bind-mounted instead of copied in.
+        data = localize_file_inputs(data, token)
         print("Submitting ProtoRCD detect job with data:", data)
         res = submit_tapis_job(data, token)
         return _record_protorcd_job(res, "ProtoRCD detect", lambda sid: update_protorcd(
@@ -432,35 +412,16 @@ class ProtoRCDEmbed:
 
     @staticmethod
     def run(digid, token, body, secret):
-        coco_dir, coco_name = os.path.split(body["cocoPath"])
-        mounts = [("images", body["imageDir"], "images"), ("coco", coco_dir, "coco")]
-        args = [
-            "--coco", f"/coco/{coco_name}",
-            "--image_dir", "/images",
-            "--output_dir", "/output",
-            "--models", *body["models"],
-            "--region", body["region"],
-            "--batch_size", body["batch_size"],
-            "--dtype", body["dtype"],
-            "--dinov3_model_size", body["dinov3_model_size"],
-            "--dinov3_image_size", body["dinov3_image_size"],
-        ]
-        if body.get("dinov3_weights"):
-            weights_dir, weights_name = os.path.split(body["dinov3_weights"])
-            mounts.append(("dinov3 weights", weights_dir, "weights"))
-            args += ["--dinov3_weights", f"/weights/{weights_name}"]
-
         data = _protorcd_job(
             digid, body,
             app="protorcd_embed",
             name="ProtoRCD embeddings",
             description="ProtoRCD stage 2: DINOv3 / BioCLIP proposal embeddings",
-            sif=SMART_LABELER_PROTORCD_EMBED_IMAGE,
-            sif_target="protorcd_embed.sif",
-            mounts=mounts,
-            app_args=args,
+            mounts=protorcd_scripts.embed_mounts(body),
+            app_args=protorcd_scripts.embed_args(body),
         )
         apply_hf_token(data, secret)
+        data = localize_file_inputs(data, token)
         print("Submitting ProtoRCD embed job with data:", data)
         res = submit_tapis_job(data, token)
         def record(sid):

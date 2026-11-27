@@ -15,12 +15,16 @@ export interface HPCResources {
    max_minutes: number;
 }
 
+export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR";
+
+/** Every option of jobs/protorcd/detect/run_detect.py; paths are on `system`. */
 export interface DetectConfig extends HPCResources {
    name: string;
    system: string;
    imageDir: string;
    outputDir: string;
-   text_prompt: string;
+   /** SAM3 prompts; older records hold one string. */
+   text_prompt: string[] | string;
    confidence_threshold: number;
    score_threshold: number;
    nms_iou_threshold: number;
@@ -28,7 +32,19 @@ export interface DetectConfig extends HPCResources {
    use_sahi: boolean;
    crop_size: number;
    overlap: number;
+   overlap_h: number | null;
+   overlap_w: number | null;
+   min_box_size: number | null;
+   max_box_size: number | null;
+   containment_thresh: number;
+   area_ratio_thresh: number;
    return_masks: boolean;
+   compile_model: boolean;
+   /** Optional ProtoRCD SAM3 YAML config; the options above override it. */
+   config_path: string;
+   overwrite: boolean;
+   keep_partial: boolean;
+   log_level: LogLevel;
 }
 
 export type EmbedModel = "dinov3" | "dinov3_debiased" | "bioclip";
@@ -54,6 +70,10 @@ export interface EmbedConfig extends HPCResources {
    dinov3_model_size: "small" | "base" | "large" | "hugeplus";
    dinov3_image_size: number;
    dinov3_weights: string;
+   device: "cuda" | "cpu";
+   svd_components: number;
+   overwrite: boolean;
+   log_level: LogLevel;
 }
 
 export interface TriageConfig {
@@ -77,7 +97,18 @@ export const DETECT_DEFAULTS: Omit<DetectConfig, "system" | "imageDir" | "output
    use_sahi: false,
    crop_size: 1008,
    overlap: 0.25,
+   overlap_h: null,
+   overlap_w: null,
+   min_box_size: null,
+   max_box_size: null,
+   containment_thresh: 0.85,
+   area_ratio_thresh: 0.6,
    return_masks: false,
+   compile_model: false,
+   config_path: "",
+   overwrite: false,
+   keep_partial: false,
+   log_level: "INFO",
 };
 
 export const EMBED_DEFAULTS: Omit<EmbedConfig, "system" | "imageDir" | "cocoPath" | "outputDir"> = {
@@ -90,7 +121,54 @@ export const EMBED_DEFAULTS: Omit<EmbedConfig, "system" | "imageDir" | "cocoPath
    dinov3_model_size: "hugeplus",
    dinov3_image_size: 1024,
    dinov3_weights: "",
+   device: "cuda",
+   svd_components: 500,
+   overwrite: false,
+   log_level: "INFO",
 };
+
+// ── Running a stage yourself (scripts instead of Tapis) ────────────────────────
+export type RunMode = "tapis" | "script";
+
+/** Slurm and Apptainer settings for a self-run script (ProtoRCDClusterSettings). */
+export interface ClusterSettings {
+   account: string;
+   partition: string;
+   gpus: number;
+   /** One Slurm flag each, e.g. --qos=normal. */
+   extra_options: string[];
+   /** `module ...` commands run first, e.g. module load singularitypro. */
+   modules: string[];
+   /** Empty for the default image of the stage. */
+   image: string;
+   sif_dir: string;
+}
+
+/** Sensible starting points per system; the user can change all of them. */
+export function clusterDefaults(system: string, account: string): ClusterSettings {
+   const expanse = system.startsWith("expanse");
+   return {
+      account,
+      partition: expanse ? "gpu-shared" : "",
+      gpus: 1,
+      extra_options: [],
+      modules: expanse ? ["module load singularitypro"] : [],
+      image: "",
+      sif_dir: "$HOME/.protorcd/images",
+   };
+}
+
+export type Stage = "detect" | "embed";
+
+export interface StageScript {
+   id: string;
+   stage: Stage;
+   created: string;
+   config: DetectConfig | EmbedConfig;
+   cluster: ClusterSettings;
+   /** Files the stage writes, as paths on the system. */
+   outputs: string[];
+}
 
 export const TRIAGE_DEFAULTS: TriageConfig = {
    labels: [],
@@ -168,6 +246,9 @@ export interface ProtoRCDRecord {
    triage_config: (TriageConfig & { inputs?: TriageInputs }) | null;
    /** The last review file written for the annotator, if any. */
    review: Review | null;
+   /** The newest self-run script of each stage. */
+   scripts: Partial<Record<Stage, StageScript>>;
+   script_defaults: { account: string; images: Record<Stage, string> };
    triage_service_configured: boolean;
    proposals_file: string;
 }
@@ -216,7 +297,10 @@ export interface SessionState {
    rule: Record<string, number | boolean> | null;
    round: number;
    rounds_completed: number;
+   /** The round target: the first plan plus every addition. */
    max_rounds: number;
+   /** The first round target, then each addition (older sessions may omit it). */
+   round_plan?: number[];
    cumulative_reviews: number;
    remaining: number;
    auto_decided: number;
@@ -339,6 +423,13 @@ export const exportTriage = (pipeId: string, token: string, opts: { includeBackg
       `/protorcd/${pipeId}/triage/export?include_background=${opts.includeBackground}&save=${opts.save}`,
       token,
    );
+
+export const createScript = (pipeId: string, token: string, stage: Stage, config: object, cluster: ClusterSettings) =>
+   request<StageScript>("POST", `/protorcd/${pipeId}/scripts`, token, { stage, config, cluster });
+
+/** Where the cluster downloads a script from (no token needed; the id is the secret). */
+export const scriptUrl = (id: string, kind: "sbatch" | "interactive") =>
+   `${getBaseURL()}/protorcd/scripts/${id}/${kind}.sh`;
 
 /** Write a review file for the session (or reopen the last one) and point the annotator at it. */
 export const openReview = (pipeId: string, token: string, options: ReviewOptions & { rebuild: boolean }) =>

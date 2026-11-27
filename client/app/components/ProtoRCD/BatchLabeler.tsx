@@ -41,7 +41,7 @@ function useBatchPrefetch(images: ImageStore, batchKey: string, proposals: Propo
  * One batch (review, calibration or spot check) in either view. The labels live
  * here, so switching views mid-batch keeps them.
  */
-export function BatchLabeler({ view, batchKey, proposals, classes, images, context, submitting, submitLabel, onSubmit }: {
+export function BatchLabeler({ view, batchKey, proposals, classes, images, context, submitting, submitLabel, onSubmit, onAddClass }: {
    view: LabelingView;
    /** Changes whenever a new batch arrives; resets the labels. */
    batchKey: string;
@@ -53,10 +53,12 @@ export function BatchLabeler({ view, batchKey, proposals, classes, images, conte
    submitting: boolean;
    submitLabel: string;
    onSubmit: (labels: Record<number, number>) => void;
+   /** When set, the reviewer can add classes from the label palette. */
+   onAddClass?: (name: string) => void;
 }) {
    const labeler = useBatchLabels(batchKey, proposals, classes);
    const loading = useBatchPrefetch(images, batchKey, proposals);
-   const shared = { proposals, classes, labeler, images, submitting, submitLabel, onSubmit };
+   const shared = { proposals, classes, labeler, images, submitting, submitLabel, onSubmit, onAddClass };
    return (
       <>
          {loading.done < loading.total && (

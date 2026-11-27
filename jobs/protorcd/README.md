@@ -13,6 +13,8 @@ The model code is copied unchanged from ProtoRCD commit `accd349` (each file say
 its first line; license in [LICENSE](LICENSE)). Only the runners and the file formats are
 ours:
 
+Each folder has its own README with the files, every option, and how to build and run it.
+
 | Folder | From ProtoRCD (unchanged) | Ours |
 |---|---|---|
 | [detect/](detect/) | `detector.py`, `sahi_utils.py`, `utils.py` (`detect/sam3_text/`) | `run_detect.py`, `export_coco.py`, `detect.def` |
@@ -145,16 +147,51 @@ with three steps:
      pair is used.
    - **Sessions keep their inputs:** each session remembers the files it was started
      with, so later embedding jobs do not change a session in progress.
+   - **All options:** each step's "All options" section sets every flag of
+     `run_detect.py` / `run_embed.py`, in both run modes. For detect: several text
+     prompts, box size limits, tile overlaps, SAHI merge thresholds, a YAML config,
+     torch.compile, start over, keep checkpoint and log level. For embed: device,
+     debiasing SVD rank, recompute and log level.
+   - **Run it yourself:** each step can be run on the cluster without Tapis. Enter the
+     Slurm account, partition, GPUs, extra Slurm flags and `module` lines, then
+     "Generate scripts". Two scripts are generated (`server/protorcd_scripts.py`), each
+     downloaded with a one-line `curl` that needs no login:
+     - **Batch:** `sbatch protorcd-<step>.sbatch`. Slurm writes `protorcd-<step>-<job id>.log`
+       where you submitted it.
+     - **Interactive:** `bash protorcd-<step>.sh`. From a login node it asks Slurm for a
+       node (`srun --pty`) and streams the log to your terminal. On a node you already
+       hold it runs straight away; `--here` skips Slurm.
+     - **What both scripts do:** pull the step's image once with Apptainer, by default
+       `oras://ghcr.io/icicle-ai/protorcd-{detect,embed}:1.0.0`, cached under
+       `$HOME/.protorcd/images`. Then check the inputs, run the container with them
+       bind-mounted, and save a log under `<output>/logs/`.
+     - **Paths:** resolved against the Tapis system's root directory.
+     - **No secrets:** a script never contains your Hugging Face token. SAM3 reads
+       `$HF_TOKEN` or the token `hf auth login` saved on the cluster.
+     - **Continuing in Smart Labeler:** a detect script pre-fills the embedding step. An
+       embed script that ran both models offers "Use these outputs for triage".
    - **Files you already have:** if the proposals COCO file and both `.npz` files were
      made some other way, point to them under "Already have proposals and embeddings?"
      and skip the jobs. While they are set, triage uses them instead of the jobs'
      outputs. Exports are saved next to the BioCLIP file unless you choose a folder. The
      triage service checks that both files hold the right model and embed that COCO file.
-2. **Human in the loop** (`/protorcd/triage/:id`). Enter the classes and the triage
-   settings (rounds, batch size, calibration size, seed), then start or resume a session.
-   - **Labelling:** batches arrive over the WebSocket. Pick a class in the palette (or
-     press 0–9: 0 is background), then click proposals to label them; clicking again
-     clears the label. Two views share the same labels, so you can switch mid-batch:
+2. **Human in the loop** (`/protorcd/triage/:id`). Enter the classes you expect and the
+   triage settings (rounds, batch size, calibration size, seed), then start or resume a
+   session.
+   - **Rounds are a target, not a limit.** The counter shows rounds completed of the
+     target, and the batch of the last planned round is marked. When the target is
+     reached and proposals are still deferred, a notice offers to add rounds. Additions
+     accumulate: 5 planned plus 5 added reads "6 / 10" on the next round, with
+     "5 planned + 5 added" under it.
+   - **Adding classes:** the label palette has an "Add a class" box (in the right-hand
+     bar of the Images view, and in the Crops view's toolbar). The new class gets the next
+     id and becomes the active class. It lasts for the rest of the session. When the
+     session is resumed it is saved to the pipeline's settings, so the next session
+     starts with it.
+   - **Labelling:** batches arrive over the WebSocket. Pick a class in the palette, or
+     press the key shown on its button: 0 is background and 1–9 are the first nine
+     classes. From the tenth class on, each gets the first free letter of its name
+     (heron is H; N and O are never used). Then click proposals to label them; clicking again clears the label. Two views share the same labels, so you can switch mid-batch:
      - **Images** (default): the annotator's canvas, with only the batch's boxes on
        the image. The list on the left holds the images in this batch and how many
        boxes each still needs; press N for the next one. Drag to pan, scroll to zoom.
@@ -172,8 +209,8 @@ with three steps:
        again for every failed image.
      - To see where the time goes, run `protorcdImageStats()` in the browser console.
        It shows download sizes and times, time waiting in the queue, and decode times.
-   - **When the rounds are done:** draw a blind spot-check sample, run more rounds if
-     the accuracy is too low, then review the results in the annotator (step 3). You can
+   - **When the rounds are done:** draw a blind spot-check sample, add rounds if the
+     accuracy is too low, then review the results in the annotator. You can
      also download the triage's own COCO export or save it next to the embeddings on HPC.
 3. **Review** (`/protorcd/review/:id`). The session's results open in the shared image
    annotator, where you can confirm, relabel, resize, delete or flag every box, then save
@@ -206,12 +243,27 @@ from the original images, which are fetched through Tapis, so the triage service
 no access to the images.
 
 Deployment settings are listed in `server/.env.example` and `k8s/server-deployment.yaml`:
-- `SMART_LABELER_PROTORCD_{DETECT,EMBED}_IMAGE`
-- `PROTORCD_{DETECT,EMBED}_APP_ID`
+- `PROTORCD_{DETECT,EMBED}_IMAGE_URI` (self-run scripts; default the ghcr.io images above)
+- `PROTORCD_{DETECT,EMBED}_APP_ID` and `_APP_VERSION` (Tapis jobs; default `protorcd-detect`,
+  `protorcd-embed`, `1.0.0`)
 - `TRIAGE_SERVICE_URL`, `TRIAGE_PUBLIC_URL`, `TRIAGE_API_TOKEN`
 
-The two Tapis apps must be registered under those ids, in the same shape as the existing
-Smart Labeler job apps: a container SIF in `sifpath`, with inputs bind-mounted.
+The two Tapis apps use the Singularity runtime (`SINGULARITY_RUN`) with the ghcr.io image
+as their `containerImage`, e.g. `oras://ghcr.io/icicle-ai/protorcd-detect:1.0.0`. Apptainer
+pulls the image on the cluster and keeps it in the submitting user's own cache
+(`~/.apptainer/cache`), so each user downloads it once per cluster. The job adds `--nv` and
+binds its staged inputs; nothing else about the image is set per job. Because the image
+tag lives in the app, publishing a new image means registering a new app version and
+bumping `PROTORCD_*_APP_VERSION`.
+
+Inputs are not copied when they are already on the exec system's filesystem (the same
+system, or Pitzer, Cardinal and Ascend, which share `/fs/ess` and `/fs/scratch`).
+`server/bind_inputs.py` takes them out of `fileInputs` and binds them read-only at the same
+container dir instead (`--bind /fs/ess/.../images:/images:ro`), so the program is unchanged
+and a large image folder or weights directory costs nothing to start. An input is still
+staged when that can't be done safely: a non-Singularity app, an input the app definition
+declares itself, a system `rootDir` with macros, a path containing `,`, `:` or whitespace,
+or a source that doesn't exist. Any error leaves every input staged as before.
 
 ## Running as a Tapis job or on your own node
 

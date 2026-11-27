@@ -23,6 +23,7 @@ import {
    IconArrowLeft,
    IconCloudUpload,
    IconDownload,
+   IconFlag,
    IconPlayerPlay,
    IconPlugConnected,
    IconPlus,
@@ -50,6 +51,7 @@ import {
 } from "~/components/ProtoRCD/api";
 import { BatchLabeler, type LabelingView } from "~/components/ProtoRCD/BatchLabeler";
 import { classColor, classesFromTaxonomy, type LabelClass } from "~/components/ProtoRCD/LabelingGrid";
+import { classKeys } from "~/components/ProtoRCD/useBatchLabels";
 import { useImageStore, type ImageStore } from "~/components/ProtoRCD/imageStore";
 import { ReviewCard } from "~/components/ProtoRCD/ReviewCard";
 import { useTriageSocket, type ConnectionStatus } from "~/components/ProtoRCD/useTriageSocket";
@@ -112,8 +114,9 @@ function SessionSetup({
                   <Text size="sm" c="dimmed">
                      The triage service first asks you to label a random calibration batch, which tunes its decision
                      rule. Each round after that it picks the proposals it is least sure about, you label them, and it
-                     auto-labels (Resolve) or discards as background (Clear) everything it can now decide. The session stops
-                     after the number of rounds you set; you can then spot-check its decisions and add rounds.
+                     auto-labels (Resolve) or discards as background (Clear) everything it can now decide. The rounds you
+                     set are a first estimate: when they are done the page tells you, and you can add more rounds as long as
+                     proposals are still deferred.
                   </Text>
 
                   {!ready && notReadyReason && (
@@ -122,7 +125,7 @@ function SessionSetup({
 
                   <TagsInput
                      label="Classes"
-                     description="The species or object classes you will label, in order. Background is always available."
+                     description="The species or object classes you expect, in order. Background is always available, and you can add classes while labelling."
                      placeholder="Type a class name and press Enter"
                      value={config.labels}
                      onChange={(v) => set("labels", v)}
@@ -130,17 +133,23 @@ function SessionSetup({
                      clearable
                      required
                   />
-                  {config.labels.length > 0 && (
-                     <Group gap={6}>
-                        <Badge color={classColor(0)} variant="light">0 · Background</Badge>
-                        {config.labels.map((name, i) => (
-                           <Badge key={name} color={classColor(i + 1)} variant="light">{i + 1} · {name}</Badge>
-                        ))}
-                     </Group>
-                  )}
+                  {config.labels.length > 0 && (() => {
+                     // The keyboard key each class will get while labelling.
+                     const keys = classKeys(config.labels.map((name, i) => ({ id: i + 1, name })));
+                     return (
+                        <Group gap={6}>
+                           <Badge color={classColor(0)} variant="light">0 · Background</Badge>
+                           {config.labels.map((name, i) => (
+                              <Badge key={name} color={classColor(i + 1)} variant="light">
+                                 {keys.has(i + 1) ? `${keys.get(i + 1)!.toUpperCase()} · ` : ""}{name}
+                              </Badge>
+                           ))}
+                        </Group>
+                     );
+                  })()}
 
                   <SimpleGrid cols={{ base: 1, sm: 2, md: 4 }}>
-                     <NumberInput label="Rounds" description="Review rounds before it stops" min={1} max={1000}
+                     <NumberInput label="Rounds" description="Planned review rounds; you can add more" min={1} max={1000}
                         value={config.max_rounds} onChange={num("max_rounds")} />
                      <NumberInput label="Batch size" description="Proposals per round" min={1} max={1000}
                         value={config.batch_size} onChange={num("batch_size")} />
@@ -210,6 +219,15 @@ function Stat({ label, value, hint }: { label: string; value: string | number; h
    );
 }
 
+/** How the round target was built once rounds were added, e.g. "5 planned + 5 added"; null before that. */
+function roundPlanText(state: SessionState) {
+   const [first, ...added] = state.round_plan?.length ? state.round_plan : [state.max_rounds];
+   return added.length ? `${first} planned + ${added.join(" + ")} added` : null;
+}
+
+/** Stopped at the round target with proposals still deferred, so more rounds would help. */
+const reachedTarget = (state: SessionState) => state.finish_reason === "max_rounds" && state.can_extend;
+
 function SessionStats({ state }: { state: SessionState }) {
    const calibrationLabels = state.calibrated ? state.config.calibration_size : 0;
    return (
@@ -217,7 +235,7 @@ function SessionStats({ state }: { state: SessionState }) {
          <Stat
             label="Round"
             value={state.calibrated ? `${state.rounds_completed} / ${state.max_rounds}` : "Calibration"}
-            hint={state.calibrated ? "completed of budget" : "label the calibration batch"}
+            hint={!state.calibrated ? "label the calibration batch" : reachedTarget(state) ? "planned rounds done" : roundPlanText(state) ?? "completed of planned"}
          />
          <Stat label="Labelled by you" value={state.cumulative_reviews + calibrationLabels} />
          <Stat label="Auto-decided" value={state.auto_decided} hint="resolved or cleared" />
@@ -281,8 +299,42 @@ function ValidationResultView({ summary, byDecision }: {
                </Text>
             )}
             <Text size="sm" c="dimmed">
-               Your corrections are used in the export. If the accuracy is too low, run more rounds and check again.
+               Your corrections are used in the export. If the accuracy is too low, add rounds (above) and check again.
             </Text>
+         </Stack>
+      </Alert>
+   );
+}
+
+/**
+ * Shown once the planned rounds are done while proposals are still deferred: the
+ * target was an estimate, so the reviewer can add rounds and carry on. The target
+ * accumulates, so after 5 planned and 5 added the counter reads "6 / 10".
+ */
+function RoundTargetNotice({ state, socket }: { state: SessionState; socket: ReturnType<typeof useTriageSocket> }) {
+   const [more, setMore] = useState<number>(state.round_plan?.[0] ?? 5);
+   return (
+      <Alert color="yellow" variant="light" icon={<IconFlag size={16} />}
+         title={`You've completed the ${state.max_rounds} round${state.max_rounds === 1 ? "" : "s"} you planned`}>
+         <Stack gap="xs">
+            <Text size="sm">
+               {roundPlanText(state) && `(${roundPlanText(state)}.) `}
+               {state.remaining} proposal{state.remaining === 1 ? " is" : "s are"} still deferred. Add rounds to keep
+               labelling, or check the decisions and finish below.
+            </Text>
+            <Group align="flex-end" gap="xs">
+               <NumberInput label="Rounds to add" size="xs" min={1} max={1000} w={120}
+                  value={more} onChange={(v) => setMore(typeof v === "number" ? v : Number(v))} />
+               <Button size="xs" leftSection={<IconPlus size={14} />} onClick={() => socket.extendRounds(more)}
+                  disabled={!more || more < 1} loading={socket.pending}>
+                  Add rounds and continue
+               </Button>
+               {more >= 1 && (
+                  <Text size="xs" c="dimmed" mb={6}>
+                     Round {state.rounds_completed + 1} of {state.max_rounds + more} comes next.
+                  </Text>
+               )}
+            </Group>
          </Stack>
       </Alert>
    );
@@ -308,7 +360,6 @@ function FinishedPanel({
    context: number;
 }) {
    const [sample, setSample] = useState<number>(Math.min(50, Math.max(1, state.auto_decided)));
-   const [more, setMore] = useState<number>(3);
    const [includeBackground, setIncludeBackground] = useState(false);
    const [exporting, setExporting] = useState<"download" | "save" | null>(null);
    const [exportNote, setExportNote] = useState<{ ok: boolean; text: string } | null>(null);
@@ -325,11 +376,6 @@ function FinishedPanel({
       if (save) setExportNote({ ok: true, text: `Saved to ${res.data.saved_path}` });
       else downloadFile(JSON.stringify(res.data.coco, null, 2), `protorcd_triage_${state.session_id}.coco.json`);
    };
-
-   const reason =
-      state.finish_reason === "pool_exhausted"
-         ? "Every proposal has been labelled by you or decided automatically."
-         : `The session used its budget of ${state.max_rounds} rounds.`;
 
    if (socket.validationBatch) {
       return (
@@ -348,6 +394,7 @@ function FinishedPanel({
                submitting={socket.pending}
                submitLabel="Submit spot check"
                onSubmit={(labels) => socket.submitValidation(socket.validationBatch!.validation_id, labels)}
+               onAddClass={socket.addLabel}
             />
          </Stack>
       );
@@ -355,7 +402,13 @@ function FinishedPanel({
 
    return (
       <Stack gap="md">
-         <Alert color="teal" variant="light" title="Rounds complete">{reason}</Alert>
+         {reachedTarget(state) ? (
+            <RoundTargetNotice state={state} socket={socket} />
+         ) : (
+            <Alert color="teal" variant="light" title="Nothing left to review">
+               Every proposal has been labelled by you or decided automatically.
+            </Alert>
+         )}
 
          <Grid gutter="md">
             <Grid.Col span={{ base: 12, md: 6 }}>
@@ -381,31 +434,13 @@ function FinishedPanel({
                </Card>
             </Grid.Col>
             <Grid.Col span={{ base: 12, md: 6 }}>
-               <Card withBorder radius="md" p="md" h="100%">
-                  <Stack gap="sm">
-                     <Text fw={700}>2. Not good enough? Keep going</Text>
-                     <Text size="sm" c="dimmed">
-                        More rounds give the triage more examples. {state.remaining} proposals are still deferred.
-                     </Text>
-                     <Group align="flex-end">
-                        <NumberInput label="Extra rounds" min={1} max={1000} w={140}
-                           value={more} onChange={(v) => setMore(typeof v === "number" ? v : Number(v))} />
-                        <Button leftSection={<IconPlus size={16} />} onClick={() => socket.extendRounds(more)}
-                           disabled={!state.can_extend} loading={socket.pending}>
-                           Run more rounds
-                        </Button>
-                     </Group>
-                     {!state.can_extend && <Text size="xs" c="dimmed">Nothing is left to review.</Text>}
-                  </Stack>
-               </Card>
+               <ReviewCard pipeId={pipeId} token={token} sessionId={state.session_id} step={2} />
             </Grid.Col>
          </Grid>
 
-         <ReviewCard pipeId={pipeId} token={token} sessionId={state.session_id} step={3} />
-
          <Card withBorder radius="md" p="md">
             <Stack gap="sm">
-               <Text fw={700}>4. Or export the triage's labels as they are</Text>
+               <Text fw={700}>3. Or export the triage's labels as they are</Text>
                <Text size="sm" c="dimmed">
                   A COCO file of every labelled object: your labels first, then spot-check corrections, then the triage's
                   own decisions. Deferred proposals are left out.
@@ -512,9 +547,14 @@ function LiveSession({
          ) : socket.batch ? (
             <Stack gap="sm">
                <Stack gap={2}>
-                  <Title order={4}>
-                     {socket.batch.phase === "calibration" ? "Calibration batch" : `Round ${socket.batch.round} of ${state.max_rounds}`}
-                  </Title>
+                  <Group gap="xs">
+                     <Title order={4}>
+                        {socket.batch.phase === "calibration" ? "Calibration batch" : `Round ${socket.batch.round} of ${state.max_rounds}`}
+                     </Title>
+                     {socket.batch.phase === "review" && socket.batch.round === state.max_rounds && (
+                        <Badge color="yellow" variant="light">Last planned round</Badge>
+                     )}
+                  </Group>
                   <Text size="sm" c="dimmed">
                      {socket.batch.phase === "calibration"
                         ? "A random sample that tunes how confident the triage must be before it decides on its own. Label each proposal with its class, or Background if it is not an object of interest."
@@ -531,6 +571,7 @@ function LiveSession({
                   submitting={socket.pending}
                   submitLabel={socket.batch.phase === "calibration" ? "Submit calibration labels" : "Submit round"}
                   onSubmit={(labels) => socket.submitLabels(socket.batch!.batch_id, labels)}
+                  onAddClass={socket.addLabel}
                />
             </Stack>
          ) : finished ? (

@@ -4,7 +4,6 @@ import {
    Box,
    Button,
    Center,
-   DEFAULT_THEME,
    Divider,
    Grid,
    Group,
@@ -22,14 +21,13 @@ import { IconAlertTriangle, IconCheck, IconChevronLeft, IconChevronRight, IconEr
 import { ImageCanvas } from "@icicle-ai/image-annotation-canvas";
 import { useEffect, useMemo, useState } from "react";
 import type { Proposal } from "./api";
-import { ClassPalette, classColor } from "./LabelingGrid";
+import { ClassPalette, classColor, classHex } from "./LabelingGrid";
 import { useImageRetries, type ImageStore, type Preview } from "./imageStore";
 import { triageEngine, type TriageBox } from "./triageEngine";
 import { isTyping, type BatchLabels, type LabelClass } from "./useBatchLabels";
 
 const noop = () => {};
 const baseName = (path: string) => path.split("/").pop() ?? path;
-const hex = (classId: number) => DEFAULT_THEME.colors[classColor(classId)][6];
 
 /** The batch's proposals grouped by image, in the order the batch lists them. */
 function groupByImage(proposals: Proposal[]) {
@@ -57,6 +55,7 @@ export function ImageLabeling({
    onSubmit,
    submitting,
    submitLabel,
+   onAddClass,
 }: {
    batchKey: string;
    proposals: Proposal[];
@@ -66,6 +65,7 @@ export function ImageLabeling({
    onSubmit: (labels: Record<number, number>) => void;
    submitting: boolean;
    submitLabel: string;
+   onAddClass?: (name: string) => void;
 }) {
    const images = useMemo(() => groupByImage(proposals), [proposals]);
    const [index, setIndex] = useState(0);
@@ -136,7 +136,7 @@ export function ImageLabeling({
                x, y, width, height,
                classId,
                label: classId === null ? "" : byId.get(classId)?.name ?? String(classId),
-               color: classId === null ? "" : hex(classId),
+               color: classId === null ? "" : classHex(classId),
             };
          }),
       [current, labeler.labels, byId, scale],
@@ -264,8 +264,11 @@ export function ImageLabeling({
                <Stack gap="sm">
                   <Stack gap={4}>
                      <Text size="sm" fw={700}>Label</Text>
-                     <Text size="xs" c="dimmed">Pick a class (or press its number), then click boxes on the image.</Text>
-                     <ClassPalette classes={classes} labeler={labeler} vertical />
+                     <Text size="xs" c="dimmed">
+                        Pick a class (or press its key), then click boxes on the image.
+                        {onAddClass && " Seeing something not listed? Add it as a class."}
+                     </Text>
+                     <ClassPalette classes={classes} labeler={labeler} vertical onAddClass={onAddClass} />
                   </Stack>
 
                   <Divider />

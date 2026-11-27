@@ -264,6 +264,26 @@ execute_query("ALTER TABLE protorcd ADD COLUMN IF NOT EXISTS triage_files TEXT D
 # ... and before triage results could be reviewed in the annotator.
 execute_query("ALTER TABLE protorcd ADD COLUMN IF NOT EXISTS review TEXT DEFAULT ''", None)
 
+# Scripts that run a ProtoRCD stage on the cluster without Tapis. They are fetched by
+# id with a plain curl from the cluster, so the id is long and random and the
+# scripts hold no secrets. `seq` exists only because execute_query reads LASTVAL()
+# after every INSERT.
+execute_query(
+    """CREATE TABLE IF NOT EXISTS protorcd_script(
+        seq SERIAL,
+        id TEXT PRIMARY KEY,
+        parentpipeline INTEGER REFERENCES pipeline(pipelineid),
+        stage TEXT NOT NULL,
+        created TEXT NOT NULL,
+        config TEXT NOT NULL,
+        cluster TEXT NOT NULL,
+        outputs TEXT NOT NULL,
+        batch TEXT NOT NULL,
+        interactive TEXT NOT NULL
+    )""",
+    None,
+)
+
 _default_system = os.getenv("DEFAULT_SYSTEM", "expanse-tapis-static")
 execute_query(
     f"ALTER TABLE object_detection ALTER COLUMN system SET DEFAULT '{_default_system}'",
@@ -398,6 +418,7 @@ def delete_pipeline(pipeline_id, user):
     """
     statements = (
         ("DELETE FROM protorcd WHERE parentpipeline = %s", (pipeline_id,)),
+        ("DELETE FROM protorcd_script WHERE parentpipeline = %s", (pipeline_id,)),
         # object_detection points at query_image_configuration, so it goes first.
         ("DELETE FROM object_detection WHERE parentpipeline = %s", (pipeline_id,)),
         ("DELETE FROM query_image_configuration WHERE parentpipelineid = %s", (pipeline_id,)),
@@ -805,6 +826,32 @@ def add_protorcd_embed_job(pipeline_id, job_id, config):
         "WHERE parentpipeline = %s",
         (json.dumps([entry]), pipeline_id),
     )
+
+
+def add_protorcd_script(script_id, pipeline_id, stage, config, cluster, outputs, batch, interactive):
+    execute_query(
+        "INSERT INTO protorcd_script (id, parentpipeline, stage, created, config, cluster, outputs, batch, interactive) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (script_id, pipeline_id, stage, time.strftime("%Y-%m-%dT%H:%M:%S%z"), json.dumps(config),
+         json.dumps(cluster), json.dumps(outputs), batch, interactive),
+    )
+
+
+def get_protorcd_script(script_id):
+    rows = execute_query("SELECT * FROM protorcd_script WHERE id = %s", (script_id,))
+    return dict(rows[0]) if rows else None
+
+
+def latest_protorcd_scripts(pipeline_id):
+    """The newest script of each stage, without the script bodies."""
+    rows = execute_query(
+        "SELECT DISTINCT ON (stage) id, stage, created, config, cluster, outputs FROM protorcd_script "
+        "WHERE parentpipeline = %s ORDER BY stage, created DESC",
+        (pipeline_id,),
+    )
+    return {r["stage"]: {"id": r["id"], "stage": r["stage"], "created": r["created"],
+                         "config": json.loads(r["config"]), "cluster": json.loads(r["cluster"]),
+                         "outputs": json.loads(r["outputs"])} for r in rows}
 
 
 def update_protorcd(pipeline_id, updates):

@@ -145,6 +145,8 @@ export function useTriageSocket(url: string | null) {
       submitLabels: (batchId: string, labels: Record<number, number>) =>
          send({ type: "submit_labels", batch_id: batchId, labels }),
       extendRounds: (additional: number) => send({ type: "extend_rounds", additional_rounds: additional }),
+      /** Adds a class to the session; the new taxonomy arrives in the next `state`. */
+      addLabel: (name: string) => send({ type: "add_label", name }, false),
       requestValidation: (sampleSize: number) => send({ type: "request_validation", sample_size: sampleSize }),
       submitValidation: (validationId: string, labels: Record<number, number>) =>
          send({ type: "submit_validation", validation_id: validationId, labels }),

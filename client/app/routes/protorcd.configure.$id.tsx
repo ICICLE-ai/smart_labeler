@@ -3,26 +3,36 @@ import {
    Alert,
    Badge,
    Button,
-   Card,
    Checkbox,
-   Divider,
    Grid,
    Group,
    MultiSelect,
    NumberInput,
    Paper,
+   SegmentedControl,
    Select,
    SimpleGrid,
    Stack,
    Switch,
+   TagsInput,
    Text,
    TextInput,
+   ThemeIcon,
    Title,
 } from "@mantine/core";
-import { IconAlertCircle, IconArrowRight, IconFolderCheck, IconInfoCircle, IconRocket } from "@tabler/icons-react";
+import {
+   IconAlertCircle,
+   IconArrowRight,
+   IconCircleCheck,
+   IconCpu,
+   IconFolderCheck,
+   IconHourglassHigh,
+   IconInfoCircle,
+   IconRocket,
+} from "@tabler/icons-react";
 import { useNavigate, useParams } from "@remix-run/react";
 import { Formik, type FormikProps } from "formik";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useCookies } from "react-cookie";
 import FormikTapisFileWrapper from "~/components/FileExplorer/FormikTapisFileWrapper";
 import {
@@ -40,10 +50,15 @@ import {
    type EmbedModel,
    type HPCResources,
    type ProtoRCDRecord,
+   type RunMode,
+   type Stage,
    type TriageFiles,
    type TriageReadiness,
 } from "~/components/ProtoRCD/api";
+import { DetectOptions, EmbedOptions } from "~/components/ProtoRCD/JobOptions";
 import { JobStatusLine } from "~/components/ProtoRCD/JobStatusLine";
+import { ScriptRunPanel } from "~/components/ProtoRCD/ScriptRunPanel";
+import { accordionClasses, FieldSection, StageCard } from "~/components/ProtoRCD/StageCard";
 import { useJobStatus } from "~/components/ProtoRCD/useJobStatus";
 import { verifyJobPaths } from "~/utils/tapisAccess";
 import { allowed_systems, DEFAULT_SYSTEM, describeJobFailure, fetchAndReturnData, SubmitJob } from "~/utils/utils";
@@ -73,19 +88,26 @@ function NumberField<T>({ form, name, label, ...props }: {
 
 function HPCFields<T extends HPCResources>({ form }: { form: Form<T> }) {
    return (
-      <Accordion variant="contained" radius="md">
-         <Accordion.Item value="hpc">
-            <Accordion.Control>HPC resources</Accordion.Control>
-            <Accordion.Panel>
-               <SimpleGrid cols={2}>
-                  <NumberField form={form} name="node_count" label="Nodes" min={1} />
-                  <NumberField form={form} name="cores_per_node" label="Cores per node" min={1} />
-                  <NumberField form={form} name="memory_mb" label="Memory (MB)" min={1024} step={1024} />
-                  <NumberField form={form} name="max_minutes" label="Max minutes" min={1} />
-               </SimpleGrid>
-            </Accordion.Panel>
-         </Accordion.Item>
-      </Accordion>
+      <Accordion.Item value="hpc">
+         <Accordion.Control icon={<IconCpu size={16} />}>HPC resources</Accordion.Control>
+         <Accordion.Panel>
+            <SimpleGrid cols={2}>
+               <NumberField form={form} name="node_count" label="Nodes" min={1} />
+               <NumberField form={form} name="cores_per_node" label="Cores per node" min={1} />
+               <NumberField form={form} name="memory_mb" label="Memory (MB)" min={1024} step={1024} />
+               <NumberField form={form} name="max_minutes" label="Max minutes" min={1} />
+            </SimpleGrid>
+         </Accordion.Panel>
+      </Accordion.Item>
+   );
+}
+
+/** The stage's less common options and HPC resources, collapsed. */
+function AdvancedSettings({ children }: { children: ReactNode }) {
+   return (
+      <FieldSection label="Advanced">
+         <Accordion multiple variant="contained" radius="md" classNames={accordionClasses}>{children}</Accordion>
+      </FieldSection>
    );
 }
 
@@ -95,6 +117,38 @@ const join = (dir: string, name: string) => `${dir.replace(/\/+$/, "")}/${name}`
 const REQUIRED_MODELS: EmbedModel[][] = [["dinov3", "dinov3_debiased"], ["bioclip"]];
 
 const jobTitle = (models: string[]) => `ProtoRCD ${models.map(embedModelLabel).join(" + ") || "embeddings"}`;
+
+const prompts = (v: string[] | string) => (Array.isArray(v) ? v : v ? [v] : []);
+
+/** Submit through Tapis, or run it yourself with a script; remembered per stage in this browser. */
+function useRunMode(stage: Stage, fallback: RunMode): [RunMode, (m: RunMode) => void] {
+   const key = `protorcd.runMode.${stage}`;
+   const [mode, setMode] = useState<RunMode | null>(null);
+   useEffect(() => {
+      try {
+         const saved = localStorage.getItem(key);
+         if (saved === "tapis" || saved === "script") setMode(saved);
+      } catch {
+         /* storage unavailable: use the fallback */
+      }
+   }, [key]);
+   const choose = (m: RunMode) => {
+      setMode(m);
+      try {
+         localStorage.setItem(key, m);
+      } catch {
+         /* not remembered */
+      }
+   };
+   return [mode ?? fallback, choose];
+}
+
+function RunModeSwitch({ mode, onChange }: { mode: RunMode; onChange: (m: RunMode) => void }) {
+   return (
+      <SegmentedControl size="xs" value={mode} onChange={(v) => onChange(v as RunMode)} aria-label="How to run this step"
+         data={[{ value: "tapis", label: "Submit with Tapis" }, { value: "script", label: "Run it yourself" }]} />
+   );
+}
 
 /** One submitted embedding job: its models, output and live Tapis status. */
 function EmbedJobRow({ job, token, onStatus }: {
@@ -175,7 +229,7 @@ function ExistingFilesCard({ record, pipeId, token, isDemo, onSaved }: {
    };
 
    return (
-      <Accordion variant="contained" radius="md" value={open} onChange={setOpen}>
+      <Accordion variant="contained" radius="md" value={open} onChange={setOpen} classNames={accordionClasses}>
          <Accordion.Item value="files">
             <Accordion.Control icon={<IconFolderCheck size={18} />}>
                <Group gap="xs">
@@ -258,6 +312,8 @@ export default function ConfigureProtoRCD() {
    }, [load, pipeId, token]);
 
    const detectJob = useJobStatus(record?.detect_job_id, token);
+   const [detectMode, setDetectMode] = useRunMode("detect", record?.scripts?.detect && !record?.detect_job_id ? "script" : "tapis");
+   const [embedMode, setEmbedMode] = useRunMode("embed", record?.scripts?.embed && !record?.embed_jobs.length ? "script" : "tapis");
 
    // Whether triage can start is decided by the backend from the user's own files or all
    // embed jobs; ask again whenever those change or a job changes status.
@@ -322,15 +378,42 @@ export default function ConfigureProtoRCD() {
       await load();
    };
 
+   const detectPaths = (v: DetectConfig) => [
+      { label: "Image directory", path: v.imageDir },
+      { label: "Output directory", path: v.outputDir, allowMissing: true },
+      ...(v.config_path ? [{ label: "Detector config", path: v.config_path }] : []),
+   ];
+   const embedPaths = (v: EmbedConfig) => [
+      { label: "Image directory", path: v.imageDir },
+      // A self-run proposal step may not have written it yet.
+      { label: "Proposals file", path: v.cocoPath, allowMissing: embedMode === "script" },
+      { label: "Output directory", path: v.outputDir, allowMissing: true },
+      ...(v.models.some((m) => m.startsWith("dinov3")) && v.dinov3_weights
+         ? [{ label: "DINOv3 weights", path: v.dinov3_weights }] : []),
+   ];
+
+   /** Point triage at a self-run embedding script's outputs. */
+   const adoptScriptOutputs = async (v: EmbedConfig, outputs: string[]) => {
+      const dinov3Path = outputs.find((o) => /\/dinov3(_debiased)?_[a-z]+\.npz$/.test(o));
+      const bioclipPath = outputs.find((o) => /\/bioclip_[a-z]+\.npz$/.test(o));
+      if (!dinov3Path || !bioclipPath) return;
+      const res = await setTriageFiles(pipeId, { system: v.system, imageDir: v.imageDir, cocoPath: v.cocoPath,
+         dinov3Path, bioclipPath, outputDir: "" }, token);
+      if (!res.ok || !res.data) alert(res.detail ?? "The files could not be saved.");
+      else setRecord(res.data);
+   };
+
    if (loadError) {
       return <Alert color="red" icon={<IconAlertCircle size={16} />} title="Could not load the pipeline">{loadError}</Alert>;
    }
 
+   const ready = !!readiness?.ready;
+
    return (
       <Stack gap="lg" maw={1400} mx="auto">
-         <Stack gap={4}>
+         <Stack gap={6}>
             <Title order={2}>Configure ProtoRCD jobs</Title>
-            <Text c="dimmed" size="sm">
+            <Text c="dimmed" size="sm" maw={900}>
                HPC jobs prepare the triage. The proposal job finds candidate objects with SAM3 and writes a COCO file;
                embedding jobs then describe every proposal with DINOv3 (is it background?) and BioCLIP (which species?).
                Run both models in one job, or one job per model to run them in parallel. When DINOv3 and BioCLIP
@@ -348,231 +431,312 @@ export default function ConfigureProtoRCD() {
          <Grid gutter="lg">
             {/* ── Stage 1: proposals ─────────────────────────────────────── */}
             <Grid.Col span={{ base: 12, lg: 6 }}>
-               <Card withBorder radius="md" p="lg" h="100%">
-                  <Formik
-                     enableReinitialize
-                     initialValues={detectValues}
-                     onSubmit={(v) => submit("The proposal job", `/protorcd/${pipeId}/detect-job`, v, v.system, [
-                        { label: "Image directory", path: v.imageDir },
-                        { label: "Output directory", path: v.outputDir, allowMissing: true },
-                     ])}
-                  >
-                     {(form) => (
-                        <form onSubmit={form.handleSubmit}>
-                           <Stack gap="sm">
-                              <Group justify="space-between" align="flex-start">
-                                 <Stack gap={0}>
-                                    <Text fw={700} size="lg">1. Proposal generation</Text>
-                                    <Text size="xs" c="dimmed">SAM3 text-prompt detection → {proposalsFile}</Text>
-                                 </Stack>
+               <Formik
+                  enableReinitialize
+                  initialValues={detectValues}
+                  onSubmit={(v) => submit("The proposal job", `/protorcd/${pipeId}/detect-job`, v, v.system, detectPaths(v))}
+               >
+                  {(form) => (
+                     <form onSubmit={form.handleSubmit} style={{ height: "100%" }}>
+                        <StageCard
+                           step={1}
+                           title="Proposal generation"
+                           subtitle={`SAM3 text-prompt detection → ${proposalsFile}`}
+                           actions={<RunModeSwitch mode={detectMode} onChange={setDetectMode} />}
+                           status={detectMode === "tapis" && (
+                              <Group justify="space-between" wrap="nowrap" gap="sm">
+                                 <Text size="xs" fw={600} c="dimmed">Latest job</Text>
                                  <JobStatusLine jobId={record?.detect_job_id ?? null} status={detectJob.status}
                                     message={detectJob.message} loading={detectJob.loading} onRefresh={detectJob.refresh} token={token} />
                               </Group>
-
-                              <TextInput label="Job name" value={form.values.name}
-                                 onChange={(e) => form.setFieldValue("name", e.currentTarget.value)} />
-                              <Select label="HPC system" data={allowed_systems} value={form.values.system}
-                                 onChange={(v) => form.setFieldValue("system", v ?? DEFAULT_SYSTEM)} allowDeselect={false} />
-                              <FormikTapisFileWrapper name="imageDir" label="Image directory" required
-                                 description="Searched recursively. File names in the COCO file are relative to it."
-                                 systemId={form.values.system} files={false} dirs />
-                              <FormikTapisFileWrapper name="outputDir" label="Output directory" required
-                                 description={`Receives ${proposalsFile}. Created if missing.`}
-                                 systemId={form.values.system} files={false} dirs />
-
-                              <SimpleGrid cols={{ base: 1, sm: 2 }}>
-                                 <TextInput label="Text prompt" value={form.values.text_prompt}
-                                    description="One word; `visual` finds any object"
-                                    onChange={(e) => form.setFieldValue("text_prompt", e.currentTarget.value.trim())} />
-                                 <NumberField form={form} name="batch_size" label="Batch size" min={1} max={256} />
-                                 <NumberField form={form} name="confidence_threshold" label="Detector confidence"
-                                    description="SAM3 keeps boxes above this" min={0} max={1} step={0.05} decimalScale={2} />
-                                 <NumberField form={form} name="score_threshold" label="Export score threshold"
-                                    description="Only these enter triage" min={0} max={1} step={0.05} decimalScale={2} />
-                                 <NumberField form={form} name="nms_iou_threshold" label="NMS IoU" min={0} max={1} step={0.05} decimalScale={2} />
-                              </SimpleGrid>
-
-                              <Switch label="Tile large images (SAHI)" checked={form.values.use_sahi}
-                                 onChange={(e) => form.setFieldValue("use_sahi", e.currentTarget.checked)} />
-                              {form.values.use_sahi && (
-                                 <SimpleGrid cols={2}>
-                                    <NumberField form={form} name="crop_size" label="Tile size (px)" min={64} step={16} />
-                                    <NumberField form={form} name="overlap" label="Tile overlap" min={0} max={0.9} step={0.05} decimalScale={2} />
+                           )}
+                           footer={detectMode === "tapis" && (
+                              <Button type="submit" leftSection={<IconRocket size={16} />} loading={form.isSubmitting}
+                                 disabled={isDemo || !form.values.imageDir || !form.values.outputDir
+                                    || !prompts(form.values.text_prompt).length}>
+                                 {record?.detect_job_id ? "Resubmit proposal job" : "Submit proposal job"}
+                              </Button>
+                           )}
+                        >
+                           <Stack gap="lg">
+                              <FieldSection label="Job">
+                                 <SimpleGrid cols={{ base: 1, sm: 2 }}>
+                                    <TextInput label="Job name" value={form.values.name}
+                                       onChange={(e) => form.setFieldValue("name", e.currentTarget.value)} />
+                                    <Select label="HPC system" data={allowed_systems} value={form.values.system}
+                                       onChange={(v) => form.setFieldValue("system", v ?? DEFAULT_SYSTEM)} allowDeselect={false} />
                                  </SimpleGrid>
+                              </FieldSection>
+
+                              <FieldSection label="Data">
+                                 <FormikTapisFileWrapper name="imageDir" label="Image directory" required
+                                    description="Searched recursively. File names in the COCO file are relative to it."
+                                    systemId={form.values.system} files={false} dirs />
+                                 <FormikTapisFileWrapper name="outputDir" label="Output directory" required
+                                    description={`Receives ${proposalsFile}. Created if missing.`}
+                                    systemId={form.values.system} files={false} dirs />
+                              </FieldSection>
+
+                              <FieldSection label="Detection">
+                                 <SimpleGrid cols={{ base: 1, sm: 2 }}>
+                                    <TagsInput label="Text prompts" value={prompts(form.values.text_prompt)}
+                                       description={detectMode === "tapis"
+                                          ? "One word each; `visual` finds any object"
+                                          : "`visual` finds any object; Enter after each"}
+                                       error={prompts(form.values.text_prompt).length ? undefined : "Add at least one prompt"}
+                                       onChange={(v) => form.setFieldValue("text_prompt", v)} />
+                                    <NumberField form={form} name="batch_size" label="Batch size"
+                                       description="Images per batch (1 when tiling)" min={1} max={256} />
+                                    <NumberField form={form} name="confidence_threshold" label="Detector confidence"
+                                       description="SAM3 keeps boxes above this" min={0} max={1} step={0.05} decimalScale={2} />
+                                    <NumberField form={form} name="score_threshold" label="Export score threshold"
+                                       description="Only these enter triage" min={0} max={1} step={0.05} decimalScale={2} />
+                                    <NumberField form={form} name="nms_iou_threshold" label="NMS IoU"
+                                       description="Overlapping boxes above this are merged" min={0} max={1} step={0.05} decimalScale={2} />
+                                 </SimpleGrid>
+
+                                 <Paper withBorder radius="md" p="sm" bg="var(--mantine-color-gray-0)">
+                                    <Stack gap="sm">
+                                       <Switch label="Tile large images (SAHI)" checked={form.values.use_sahi}
+                                          onChange={(e) => form.setFieldValue("use_sahi", e.currentTarget.checked)} />
+                                       {form.values.use_sahi && (
+                                          <SimpleGrid cols={2}>
+                                             <NumberField form={form} name="crop_size" label="Tile size (px)" min={64} step={16} />
+                                             <NumberField form={form} name="overlap" label="Tile overlap" min={0} max={0.9} step={0.05} decimalScale={2} />
+                                          </SimpleGrid>
+                                       )}
+                                       <Checkbox label="Also export segmentation masks (needed for mask-region embeddings)"
+                                          checked={form.values.return_masks}
+                                          onChange={(e) => form.setFieldValue("return_masks", e.currentTarget.checked)} />
+                                    </Stack>
+                                 </Paper>
+                              </FieldSection>
+
+                              <AdvancedSettings>
+                                 <DetectOptions form={form} />
+                                 <HPCFields form={form} />
+                              </AdvancedSettings>
+
+                              {detectMode === "script" && (
+                                 <FieldSection label="Run it yourself">
+                                    <ScriptRunPanel stage="detect" pipeId={pipeId} token={token} config={form.values} record={record}
+                                       disabled={isDemo || !form.values.imageDir || !form.values.outputDir
+                                          || !prompts(form.values.text_prompt).length}
+                                       check={() => verifyJobPaths(form.values.system, detectPaths(form.values), token)}
+                                       onCreated={load}
+                                       extra={() => (
+                                          <Text size="xs" c="dimmed">The embedding step below is pre-filled with this proposals file.</Text>
+                                       )} />
+                                 </FieldSection>
                               )}
-                              <Checkbox label="Also export segmentation masks (needed for mask-region embeddings)"
-                                 checked={form.values.return_masks}
-                                 onChange={(e) => form.setFieldValue("return_masks", e.currentTarget.checked)} />
-
-                              <HPCFields form={form} />
-
-                              <Group justify="flex-end">
-                                 <Button type="submit" leftSection={<IconRocket size={16} />} loading={form.isSubmitting}
-                                    disabled={isDemo || !form.values.imageDir || !form.values.outputDir}>
-                                    {record?.detect_job_id ? "Resubmit proposal job" : "Submit proposal job"}
-                                 </Button>
-                              </Group>
                            </Stack>
-                        </form>
-                     )}
-                  </Formik>
-               </Card>
+                        </StageCard>
+                     </form>
+                  )}
+               </Formik>
             </Grid.Col>
 
             {/* ── Stage 2: embeddings ────────────────────────────────────── */}
             <Grid.Col span={{ base: 12, lg: 6 }}>
-               <Card withBorder radius="md" p="lg" h="100%">
-                  <Formik
-                     enableReinitialize
-                     initialValues={embedValues}
-                     onSubmit={(v) => {
-                        const paths = [
-                           { label: "Image directory", path: v.imageDir },
-                           { label: "Proposals file", path: v.cocoPath },
-                           { label: "Output directory", path: v.outputDir, allowMissing: true },
-                        ];
-                        const usesDino = v.models.some((m) => m.startsWith("dinov3"));
-                        if (usesDino && v.dinov3_weights) paths.push({ label: "DINOv3 weights", path: v.dinov3_weights });
-                        return submit("The embedding job", `/protorcd/${pipeId}/embed-job`, v, v.system, paths);
-                     }}
-                  >
-                     {(form) => {
-                        const masksAvailable = !!detected?.return_masks;
-                        const usesDino = form.values.models.some((m) => m.startsWith("dinov3"));
-                        const setModels = (models: EmbedModel[]) => {
-                           form.setFieldValue("models", models);
-                           // Follow the models in the job name until the user names it themselves.
-                           if (form.values.name === jobTitle(form.values.models)) form.setFieldValue("name", jobTitle(models));
-                        };
-                        return (
-                           <form onSubmit={form.handleSubmit}>
-                              <Stack gap="sm">
-                                 <Stack gap={0}>
-                                    <Text fw={700} size="lg">2. Embedding generation</Text>
-                                    <Text size="xs" c="dimmed">One .npz per model, keyed by annotation id</Text>
+               <Formik
+                  enableReinitialize
+                  initialValues={embedValues}
+                  onSubmit={(v) => submit("The embedding job", `/protorcd/${pipeId}/embed-job`, v, v.system, embedPaths(v))}
+               >
+                  {(form) => {
+                     const masksAvailable = !!detected?.return_masks;
+                     const usesDino = form.values.models.some((m) => m.startsWith("dinov3"));
+                     const setModels = (models: EmbedModel[]) => {
+                        form.setFieldValue("models", models);
+                        // Follow the models in the job name until the user names it themselves.
+                        if (form.values.name === jobTitle(form.values.models)) form.setFieldValue("name", jobTitle(models));
+                     };
+                     return (
+                        <form onSubmit={form.handleSubmit} style={{ height: "100%" }}>
+                           <StageCard
+                              step={2}
+                              title="Embedding generation"
+                              subtitle="One .npz per model, keyed by annotation id"
+                              actions={<RunModeSwitch mode={embedMode} onChange={setEmbedMode} />}
+                              status={embedMode === "tapis" && embedJobs.length > 0 && (
+                                 <Stack gap={6}>
+                                    <Text size="xs" fw={600} c="dimmed">
+                                       Submitted jobs ({embedJobs.length})
+                                    </Text>
+                                    {[...embedJobs].reverse().map((job) => (
+                                       <EmbedJobRow key={job.job_id} job={job} token={token} onStatus={onEmbedStatus} />
+                                    ))}
                                  </Stack>
-
-                                 {embedJobs.length > 0 && (
-                                    <Stack gap={6}>
-                                       {[...embedJobs].reverse().map((job) => (
-                                          <EmbedJobRow key={job.job_id} job={job} token={token} onStatus={onEmbedStatus} />
-                                       ))}
-                                       <Divider label="Submit another embedding job" labelPosition="left" mt={4} />
-                                    </Stack>
-                                 )}
-
-                                 {record?.detect_job_id && !detectJob.finished && (
+                              )}
+                              footer={embedMode === "tapis" && (
+                                 <Button type="submit" leftSection={<IconRocket size={16} />} loading={form.isSubmitting}
+                                    disabled={isDemo || !form.values.models.length || !form.values.imageDir
+                                       || !form.values.cocoPath || !form.values.outputDir}>
+                                    Submit {form.values.models.map(embedModelLabel).join(" + ") || "embedding"} job
+                                 </Button>
+                              )}
+                           >
+                              <Stack gap="lg">
+                                 {embedMode === "tapis" && record?.detect_job_id && !detectJob.finished && (
                                     <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />}>
                                        The proposal job is {detectJob.status?.toLowerCase() ?? "not finished"}. Embedding jobs read its
                                        {" "}{proposalsFile}, so submit them once the proposal job has finished.
                                     </Alert>
                                  )}
 
-                                 <MultiSelect
-                                    label="Models"
-                                    description="Select one model to run it as its own job, or several to run them one after another in a single job."
-                                    data={EMBED_MODELS}
-                                    value={form.values.models}
-                                    onChange={(v) => setModels(v as EmbedModel[])}
-                                    error={form.values.models.length ? undefined : "Select at least one model"}
-                                 />
-                                 <TextInput label="Job name" value={form.values.name}
-                                    onChange={(e) => form.setFieldValue("name", e.currentTarget.value)} />
-                                 <Select label="HPC system" data={allowed_systems} value={form.values.system}
-                                    onChange={(v) => form.setFieldValue("system", v ?? DEFAULT_SYSTEM)} allowDeselect={false} />
-                                 <FormikTapisFileWrapper name="imageDir" label="Image directory" required
-                                    description="The same directory the proposal job read."
-                                    systemId={form.values.system} files={false} dirs />
-                                 <FormikTapisFileWrapper name="cocoPath" label="Proposals file" required
-                                    description={`The proposal job's ${proposalsFile}. DINOv3 and BioCLIP must embed the same file.`}
-                                    systemId={form.values.system} files dirs={false} />
-                                 <FormikTapisFileWrapper name="outputDir" label="Output directory" required
-                                    description="Receives <model>_<region>.npz per model. Jobs for different models can share it."
-                                    systemId={form.values.system} files={false} dirs />
+                                 <FieldSection label={embedMode === "tapis" && embedJobs.length > 0 ? "Another job" : "Job"}>
+                                    <MultiSelect
+                                       label="Models"
+                                       description="Select one model to run it as its own job, or several to run them one after another in a single job."
+                                       data={EMBED_MODELS}
+                                       value={form.values.models}
+                                       onChange={(v) => setModels(v as EmbedModel[])}
+                                       error={form.values.models.length ? undefined : "Select at least one model"}
+                                    />
+                                    <SimpleGrid cols={{ base: 1, sm: 2 }}>
+                                       <TextInput label="Job name" value={form.values.name}
+                                          onChange={(e) => form.setFieldValue("name", e.currentTarget.value)} />
+                                       <Select label="HPC system" data={allowed_systems} value={form.values.system}
+                                          onChange={(v) => form.setFieldValue("system", v ?? DEFAULT_SYSTEM)} allowDeselect={false} />
+                                    </SimpleGrid>
+                                 </FieldSection>
 
-                                 <SimpleGrid cols={{ base: 1, sm: 2 }}>
-                                    <Select
-                                       label="Crop region"
-                                       description={masksAvailable ? "Mask blacks out pixels outside the object" : "Mask needs masks from the proposal job"}
-                                       data={[
-                                          { value: "box", label: "Bounding box" },
-                                          { value: "mask", label: "Mask", disabled: !masksAvailable },
-                                       ]}
-                                       value={form.values.region}
-                                       onChange={(v) => form.setFieldValue("region", (v ?? "box") as EmbedConfig["region"])}
-                                       allowDeselect={false}
-                                    />
-                                    <NumberField form={form} name="batch_size" label="Batch size" min={1} max={512} />
-                                    <Select
-                                       label="Stored precision"
-                                       data={[
-                                          { value: "float32", label: "float32 (exact)" },
-                                          { value: "float16", label: "float16 (half the size)" },
-                                       ]}
-                                       value={form.values.dtype}
-                                       onChange={(v) => form.setFieldValue("dtype", (v ?? "float32") as EmbedConfig["dtype"])}
-                                       allowDeselect={false}
-                                    />
-                                    {usesDino && (
-                                       <>
-                                          <Select
-                                             label="DINOv3 size"
-                                             data={[
-                                                { value: "hugeplus", label: "ViT-H+/16 (ProtoRCD default)" },
-                                                { value: "large", label: "ViT-L/16" },
-                                                { value: "base", label: "ViT-B/16" },
-                                                { value: "small", label: "ViT-S/16" },
-                                             ]}
-                                             value={form.values.dinov3_model_size}
-                                             onChange={(v) => form.setFieldValue("dinov3_model_size", (v ?? "hugeplus") as EmbedConfig["dinov3_model_size"])}
-                                             allowDeselect={false}
-                                          />
-                                          <NumberField form={form} name="dinov3_image_size" label="DINOv3 input size (px)" min={64} step={16} />
-                                       </>
-                                    )}
-                                 </SimpleGrid>
-                                 {usesDino && (
-                                    <FormikTapisFileWrapper name="dinov3_weights" label="DINOv3 weights"
-                                       description="Checkpoint (.pth) on the HPC system, matching the DINOv3 size. The weights are gated, so they are not in the container."
+                                 <FieldSection label="Data">
+                                    <FormikTapisFileWrapper name="imageDir" label="Image directory" required
+                                       description="The same directory the proposal job read."
+                                       systemId={form.values.system} files={false} dirs />
+                                    <FormikTapisFileWrapper name="cocoPath" label="Proposals file" required
+                                       description={`The proposal job's ${proposalsFile}. DINOv3 and BioCLIP must embed the same file.`}
                                        systemId={form.values.system} files dirs={false} />
+                                    <FormikTapisFileWrapper name="outputDir" label="Output directory" required
+                                       description="Receives <model>_<region>.npz per model. Jobs for different models can share it."
+                                       systemId={form.values.system} files={false} dirs />
+                                 </FieldSection>
+
+                                 <FieldSection label="Embedding">
+                                    <SimpleGrid cols={{ base: 1, sm: 2 }}>
+                                       <Select
+                                          label="Crop region"
+                                          description={masksAvailable ? "Mask blacks out pixels outside the object" : "Mask needs masks from the proposal job"}
+                                          data={[
+                                             { value: "box", label: "Bounding box" },
+                                             { value: "mask", label: "Mask", disabled: !masksAvailable },
+                                          ]}
+                                          value={form.values.region}
+                                          onChange={(v) => form.setFieldValue("region", (v ?? "box") as EmbedConfig["region"])}
+                                          allowDeselect={false}
+                                       />
+                                       <NumberField form={form} name="batch_size" label="Batch size"
+                                          description="Crops per forward pass" min={1} max={512} />
+                                       <Select
+                                          label="Stored precision"
+                                          data={[
+                                             { value: "float32", label: "float32 (exact)" },
+                                             { value: "float16", label: "float16 (half the size)" },
+                                          ]}
+                                          value={form.values.dtype}
+                                          onChange={(v) => form.setFieldValue("dtype", (v ?? "float32") as EmbedConfig["dtype"])}
+                                          allowDeselect={false}
+                                       />
+                                       {usesDino && (
+                                          <>
+                                             <Select
+                                                label="DINOv3 size"
+                                                data={[
+                                                   { value: "hugeplus", label: "ViT-H+/16 (ProtoRCD default)" },
+                                                   { value: "large", label: "ViT-L/16" },
+                                                   { value: "base", label: "ViT-B/16" },
+                                                   { value: "small", label: "ViT-S/16" },
+                                                ]}
+                                                value={form.values.dinov3_model_size}
+                                                onChange={(v) => form.setFieldValue("dinov3_model_size", (v ?? "hugeplus") as EmbedConfig["dinov3_model_size"])}
+                                                allowDeselect={false}
+                                             />
+                                             <NumberField form={form} name="dinov3_image_size" label="DINOv3 input size (px)" min={64} step={16} />
+                                          </>
+                                       )}
+                                    </SimpleGrid>
+                                    {usesDino && (
+                                       <FormikTapisFileWrapper name="dinov3_weights" label="DINOv3 weights"
+                                          description="Checkpoint (.pth) on the HPC system, matching the DINOv3 size. The weights are gated, so they are not in the container."
+                                          systemId={form.values.system} files dirs={false} />
+                                    )}
+                                 </FieldSection>
+
+                                 <AdvancedSettings>
+                                    <EmbedOptions form={form} />
+                                    <HPCFields form={form} />
+                                 </AdvancedSettings>
+
+                                 {embedMode === "script" && (
+                                    <FieldSection label="Run it yourself">
+                                       <ScriptRunPanel stage="embed" pipeId={pipeId} token={token} config={form.values} record={record}
+                                          disabled={isDemo || !form.values.models.length || !form.values.imageDir
+                                             || !form.values.cocoPath || !form.values.outputDir}
+                                          check={() => verifyJobPaths(form.values.system, embedPaths(form.values), token)}
+                                          onCreated={load}
+                                          extra={(script) => {
+                                             const v = script.config as EmbedConfig;
+                                             const pair = REQUIRED_MODELS.every((g) => g.some((m) => v.models.includes(m)));
+                                             const inUse = record?.triage_files?.bioclipPath
+                                                && script.outputs.includes(record.triage_files.bioclipPath);
+                                             return pair ? (
+                                                <Group justify="space-between" wrap="nowrap">
+                                                   <Text size="xs" c="dimmed">
+                                                      {inUse ? "Triage uses these files." : "When the script has finished, triage can use its files directly."}
+                                                   </Text>
+                                                   {!inUse && (
+                                                      <Button size="xs" variant="light" onClick={() => adoptScriptOutputs(v, script.outputs)}>
+                                                         Use these outputs for triage
+                                                      </Button>
+                                                   )}
+                                                </Group>
+                                             ) : (
+                                                <Text size="xs" c="dimmed">
+                                                   Triage needs DINOv3 and BioCLIP files of the same proposals. When both exist, point to
+                                                   them under "Already have proposals and embeddings?" below.
+                                                </Text>
+                                             );
+                                          }} />
+                                    </FieldSection>
                                  )}
-
-                                 <HPCFields form={form} />
-
-                                 <Group justify="flex-end">
-                                    <Button type="submit" leftSection={<IconRocket size={16} />} loading={form.isSubmitting}
-                                       disabled={isDemo || !form.values.models.length || !form.values.imageDir
-                                          || !form.values.cocoPath || !form.values.outputDir}>
-                                       Submit {form.values.models.map(embedModelLabel).join(" + ") || "embedding"} job
-                                    </Button>
-                                 </Group>
                               </Stack>
-                           </form>
-                        );
-                     }}
-                  </Formik>
-               </Card>
+                           </StageCard>
+                        </form>
+                     );
+                  }}
+               </Formik>
             </Grid.Col>
          </Grid>
 
          <ExistingFilesCard record={record} pipeId={pipeId} token={token} isDemo={isDemo} onSaved={setRecord} />
 
-         <Card withBorder radius="md" p="md">
-            <Group justify="space-between">
-               <Text size="sm" c={readiness?.ready ? undefined : "dimmed"}>
-                  {readiness?.ready
-                     ? record?.triage_files
-                        ? "Triage will use your own proposals and embedding files. Set up the labelling session next."
-                        : "DINOv3 and BioCLIP embeddings are ready. Set up the labelling session next."
-                     : readiness?.problem
-                        ?? "Human-in-the-loop labelling opens once DINOv3 and BioCLIP embeddings have finished."}
-               </Text>
-               <Button rightSection={<IconArrowRight size={16} />} disabled={!readiness?.ready}
+         <Paper withBorder radius="md" p="md" shadow="xs"
+            bg={ready ? "var(--mantine-color-teal-0)" : undefined}
+            style={ready ? { borderColor: "var(--mantine-color-teal-4)" } : undefined}>
+            <Group justify="space-between" wrap="wrap" gap="md">
+               <Group gap="sm" wrap="nowrap" miw={0} style={{ flex: 1 }}>
+                  <ThemeIcon size={34} radius="xl" variant="light" color={ready ? "teal" : "gray"}>
+                     {ready ? <IconCircleCheck size={20} /> : <IconHourglassHigh size={18} />}
+                  </ThemeIcon>
+                  <Stack gap={0} miw={0}>
+                     <Text fw={600} size="sm">{ready ? "Ready for triage" : "Waiting for embeddings"}</Text>
+                     <Text size="sm" c="dimmed">
+                        {ready
+                           ? record?.triage_files
+                              ? "Triage will use your own proposals and embedding files. Set up the labelling session next."
+                              : "DINOv3 and BioCLIP embeddings are ready. Set up the labelling session next."
+                           : readiness?.problem
+                              ?? "Human-in-the-loop labelling opens once DINOv3 and BioCLIP embeddings have finished."}
+                     </Text>
+                  </Stack>
+               </Group>
+               <Button rightSection={<IconArrowRight size={16} />} disabled={!ready} color={ready ? "teal" : undefined}
                   onClick={() => navigate(`/protorcd/triage/${pipeId}`)}>
                   Continue to human in the loop
                </Button>
             </Group>
-         </Card>
+         </Paper>
       </Stack>
    );
 }
