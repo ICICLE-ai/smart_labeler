@@ -42,8 +42,16 @@ From: python:3.12-bookworm
     rm -rf /var/lib/apt/lists/*
 
     python3 -m pip install --upgrade pip
+    # One resolve for everything, sam3 included: sam3 pins numpy 1.26, and installed on
+    # its own afterwards it downgraded numpy under opencv and contourpy builds that
+    # need numpy 2. With numpy<2 in the same resolve, pip picks versions that agree.
+    # Meta's native SAM3 package is what ProtoRCD's detector imports. The checkpoint is
+    # gated on Hugging Face and downloaded at runtime: pass HF_TOKEN or mount an HF_HOME
+    # cache that already holds it.
+    # sam3 also imports packages it doesn't declare: psutil, and pkg_resources, which
+    # newer setuptools releases drop.
     pip install --no-cache-dir \
-        numpy \
+        "numpy<2" \
         Pillow \
         torch \
         torchvision \
@@ -53,15 +61,13 @@ From: python:3.12-bookworm
         opencv-python-headless \
         pycocotools \
         huggingface_hub \
-        psutil
+        psutil \
+        "setuptools<81" \
+        "git+https://github.com/facebookresearch/sam3.git"
 
-    # Meta's native SAM3 package (what ProtoRCD's detector imports). The checkpoint is
-    # gated on Hugging Face and downloaded at runtime: pass HF_TOKEN or mount an HF_HOME
-    # cache that already holds it.
-    pip install --no-cache-dir "git+https://github.com/facebookresearch/sam3.git"
-
-    # sam3 imports packages it doesn't declare (psutil was one); fail the build here
-    # rather than the job on the cluster.
+    # Fail the build here, not the job on the cluster, on a dependency conflict or a
+    # package sam3 needs but doesn't declare.
+    pip check
     PYTHONNOUSERSITE=1 python3 -c "from sam3.model_builder import build_sam3_image_model"
 
     chmod -R a+rX /app/protorcd
