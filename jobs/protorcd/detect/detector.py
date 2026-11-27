@@ -123,6 +123,25 @@ class SAM3Detector:
         # Post-processing (NMS, box maths, mask interpolation) stays in float32.
         return {k: v.float() if torch.is_tensor(v) and v.is_floating_point() else v for k, v in outputs.items()}
 
+    def _masks_at_size(self, mask_logits: torch.Tensor, h: int, w: int) -> torch.Tensor:
+        """Upsample mask logits (N, h', w') to (N, h, w) booleans on the CPU, a chunk at a time.
+
+        All at once in float32 is N*h*w*4 bytes of GPU memory: ~150 masks of a 5280x3956
+        drone image tried to allocate 12.5 GiB. Booleans are a quarter of that, kept off
+        the GPU. Logits > 0 is the same test as sigmoid > 0.5.
+        """
+        chunk = max(1, (1 << 30) // (4 * h * w))
+        out = torch.empty((len(mask_logits), h, w), dtype=torch.bool)
+        for i in range(0, len(mask_logits), chunk):
+            upsampled = interpolate(
+                mask_logits[i:i + chunk].unsqueeze(1).float(),
+                size=(h, w),
+                mode="bilinear",
+                align_corners=False,
+            )
+            out[i:i + chunk] = (upsampled.squeeze(1) > 0).cpu()
+        return out
+
     def _preprocess_image(self, image: np.ndarray) -> torch.Tensor:
         tensor = v2.functional.to_image(image).to(self.device)
         return self.transform(tensor)
@@ -193,7 +212,8 @@ class SAM3Detector:
         scores = scores[keep]
 
         if masks is not None and hasattr(masks, "__len__") and len(masks) == original_count:
-            masks = masks[keep]
+            # Upsampled masks live on the CPU (see _masks_at_size).
+            masks = masks[keep.to(masks.device)] if torch.is_tensor(masks) else masks[keep]
         if labels is not None and len(labels) == original_count:
             labels = labels[keep]
         if label_names is not None and len(label_names) == original_count:
@@ -230,7 +250,7 @@ class SAM3Detector:
                 keep_idx = keep.nonzero(as_tuple=False).flatten().tolist()
                 masks = [masks[i] for i in keep_idx]
             elif len(masks) == keep.shape[0]:
-                masks = masks[keep]
+                masks = masks[keep.to(masks.device)] if torch.is_tensor(masks) else masks[keep]
 
         if labels is not None and len(labels) == keep.shape[0]:
             labels = labels[keep]
@@ -317,13 +337,7 @@ class SAM3Detector:
                 per_image_label_names[image_idx].extend([prompt_texts[text_idx]] * filtered_scores.shape[0])
 
             if self.config.return_masks and filtered_masks is not None and len(filtered_masks) > 0:
-                masks_interp = interpolate(
-                    filtered_masks.unsqueeze(1).float(),
-                    (original_h, original_w),
-                    mode="bilinear",
-                    align_corners=False,
-                ).sigmoid()
-                per_image_masks[image_idx].append((masks_interp > 0.5).squeeze(1))
+                per_image_masks[image_idx].append(self._masks_at_size(filtered_masks, original_h, original_w))
 
         results = []
         for i, (original_h, original_w) in enumerate(original_sizes):
@@ -537,10 +551,4 @@ class SAM3Detector:
                 find_target=None,
             )
 
-            pred_masks = outputs["pred_masks"][0]
-            return interpolate(
-                pred_masks.unsqueeze(1),
-                size=(h, w),
-                mode="bilinear",
-                align_corners=False,
-            ).squeeze(1)
+            return self._masks_at_size(outputs["pred_masks"][0], h, w)
