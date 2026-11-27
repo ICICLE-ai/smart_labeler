@@ -1,4 +1,6 @@
-# Copied unchanged from ProtoRCD protorcd_pipeline/detect/sam3_text/detector.py @ accd349 (BSD-3-Clause, see jobs/protorcd/LICENSE).
+# Copied from ProtoRCD protorcd_pipeline/detect/sam3_text/detector.py @ accd349 (BSD-3-Clause, see jobs/protorcd/LICENSE),
+# with one change: model calls go through _forward_image/_forward_text/_forward_grounding,
+# which run them under bfloat16 autocast (see _autocast).
 """SAM3 detector with text-prompt, batch, and SAHI inference support."""
 from __future__ import annotations
 
@@ -91,7 +93,7 @@ class SAM3Detector:
         with torch.inference_mode():
             tensors = [self._preprocess_image(img) for img in images]
             batch_tensor = torch.stack(tensors, dim=0)
-            backbone_out = self.model.backbone.forward_image(batch_tensor)
+            backbone_out = self._forward_image(batch_tensor)
             backbone_out.update(self._get_text_embeddings())
             results = self._decode_backbone_output(backbone_out, original_sizes, prompt_texts)
 
@@ -100,6 +102,26 @@ class SAM3Detector:
     # ------------------------------------------------------------------
     # Shared helpers (used by both modes)
     # ------------------------------------------------------------------
+
+    def _autocast(self):
+        # sam3 runs part of every MLP block in bfloat16 (perflib.fused.addmm_act) and
+        # relies on autocast to cast the next layer to match, as its own predictors do.
+        # Without it: "mat1 and mat2 must have the same dtype, but got BFloat16 and Float".
+        return torch.autocast(device_type=self.device, dtype=torch.bfloat16)
+
+    def _forward_image(self, batch_tensor: torch.Tensor) -> dict:
+        with self._autocast():
+            return self.model.backbone.forward_image(batch_tensor)
+
+    def _forward_text(self, prompts: list[str]) -> dict:
+        with self._autocast():
+            return self.model.backbone.forward_text(prompts, device=self.device)
+
+    def _forward_grounding(self, **kwargs) -> dict:
+        with self._autocast():
+            outputs = self.model.forward_grounding(**kwargs)
+        # Post-processing (NMS, box maths, mask interpolation) stays in float32.
+        return {k: v.float() if torch.is_tensor(v) and v.is_floating_point() else v for k, v in outputs.items()}
 
     def _preprocess_image(self, image: np.ndarray) -> torch.Tensor:
         tensor = v2.functional.to_image(image).to(self.device)
@@ -113,9 +135,7 @@ class SAM3Detector:
     def _get_text_embeddings(self) -> dict:
         if self._text_embeddings is None:
             with torch.inference_mode():
-                self._text_embeddings = self.model.backbone.forward_text(
-                    self._get_text_prompts(), device=self.device
-                )
+                self._text_embeddings = self._forward_text(self._get_text_prompts())
         return self._text_embeddings
 
     def _build_find_input(self, batch_size: int, num_text_prompts: int) -> tuple[FindStage, torch.Tensor, torch.Tensor]:
@@ -255,7 +275,7 @@ class SAM3Detector:
         num_queries = batch_size * num_text_prompts
 
         find_input, img_ids, text_ids = self._build_find_input(batch_size, num_text_prompts)
-        outputs = self.model.forward_grounding(
+        outputs = self._forward_grounding(
             backbone_out=backbone_out,
             find_input=find_input,
             geometric_prompt=self.model._get_dummy_prompt(num_prompts=num_queries),
@@ -428,11 +448,11 @@ class SAM3Detector:
 
         batch_size = len(crop_tensors)
         num_queries = batch_size * num_text_prompts
-        backbone_out = self.model.backbone.forward_image(torch.stack(crop_tensors, dim=0))
+        backbone_out = self._forward_image(torch.stack(crop_tensors, dim=0))
         backbone_out.update(text_embeddings)
 
         find_input, img_ids, text_ids = self._build_find_input(batch_size, num_text_prompts)
-        outputs = self.model.forward_grounding(
+        outputs = self._forward_grounding(
             backbone_out=backbone_out,
             find_input=find_input,
             geometric_prompt=self.model._get_dummy_prompt(num_prompts=num_queries),
@@ -495,7 +515,7 @@ class SAM3Detector:
         h, w = image.shape[:2]
         with torch.inference_mode():
             tensor = self._preprocess_image(image)
-            backbone_out = self.model.backbone.forward_image(tensor.unsqueeze(0))
+            backbone_out = self._forward_image(tensor.unsqueeze(0))
             backbone_out.update(self._get_text_embeddings())
 
             boxes_norm = box_ops.box_xyxy_to_cxcywh(
@@ -510,7 +530,7 @@ class SAM3Detector:
                 input_points=None,
                 input_points_mask=None,
             )
-            outputs = self.model.forward_grounding(
+            outputs = self._forward_grounding(
                 backbone_out=backbone_out,
                 find_input=find_input,
                 geometric_prompt=self.model._get_dummy_prompt(),

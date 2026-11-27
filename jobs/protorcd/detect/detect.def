@@ -55,7 +55,9 @@ From: python:3.12-bookworm
     # compile it. --only-binary keeps it from doing that: a conflict fails fast instead.
     # opencv is only here for sahi, which depends on opencv-python (not -headless; the
     # two ship the same cv2 module and must not both be installed).
-    # Meta's native SAM3 package is what ProtoRCD's detector imports. The checkpoint is
+    # Meta's native SAM3 package is what ProtoRCD's detector imports, pinned to the
+    # commit detector.py is tested against (sam3 changes behaviour between commits:
+    # its MLPs started computing in bfloat16, which needs autocast). The checkpoint is
     # gated on Hugging Face and downloaded at runtime: pass HF_TOKEN or mount an HF_HOME
     # cache that already holds it.
     # sam3 also imports packages it doesn't declare: psutil, einops (only in its
@@ -72,7 +74,7 @@ From: python:3.12-bookworm
         psutil \
         einops \
         "setuptools<81" \
-        "git+https://github.com/facebookresearch/sam3.git"
+        "git+https://github.com/facebookresearch/sam3.git@31cb7e624e4fe95301b1be1d4e809111593d2e45"
 
     # Fail the build here, not the job on the cluster, on a dependency conflict or a
     # package sam3 needs but doesn't declare.
