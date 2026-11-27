@@ -36,8 +36,10 @@ From: python:3.12-bookworm
 %post
     # Unprivileged and --fakeroot builds can leave /tmp unwritable inside the image,
     # and apt needs it for its signature checks ("Couldn't create temporary file").
+    # When /tmp is the host's, bound in (unprivileged builds without --fakeroot), it
+    # is already writable and can't be chmod-ed, so a failure here is fine.
     mkdir -p /tmp
-    chmod 1777 /tmp
+    chmod 1777 /tmp 2>/dev/null || true
     apt-get update
     apt-get install -y --no-install-recommends \
         ca-certificates \
