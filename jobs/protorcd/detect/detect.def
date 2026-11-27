@@ -42,23 +42,26 @@ From: python:3.12-bookworm
     rm -rf /var/lib/apt/lists/*
 
     python3 -m pip install --upgrade pip
-    # One resolve for everything, sam3 included: sam3 pins numpy 1.26, and installed on
-    # its own afterwards it downgraded numpy under opencv and contourpy builds that
-    # need numpy 2. With numpy<2 in the same resolve, pip picks versions that agree.
+    # One resolve for everything, sam3 included. sam3 pins numpy 1.26; opencv 4.12+
+    # needs numpy 2, so opencv is pinned to 4.11, the last release on numpy 1.x. Left
+    # open, pip backtracked through every opencv down to a 2021 sdist and tried to
+    # compile it. --only-binary keeps it from doing that: a conflict fails fast instead.
+    # opencv is only here for sahi, which depends on opencv-python (not -headless; the
+    # two ship the same cv2 module and must not both be installed).
     # Meta's native SAM3 package is what ProtoRCD's detector imports. The checkpoint is
     # gated on Hugging Face and downloaded at runtime: pass HF_TOKEN or mount an HF_HOME
     # cache that already holds it.
     # sam3 also imports packages it doesn't declare: psutil, and pkg_resources, which
     # newer setuptools releases drop.
-    pip install --no-cache-dir \
-        "numpy<2" \
+    pip install --no-cache-dir --only-binary=numpy,opencv-python,opencv-python-headless \
+        "numpy==1.26.4" \
+        "opencv-python==4.11.0.86" \
         Pillow \
         torch \
         torchvision \
         tqdm \
         pyyaml \
         sahi \
-        opencv-python-headless \
         pycocotools \
         huggingface_hub \
         psutil \
