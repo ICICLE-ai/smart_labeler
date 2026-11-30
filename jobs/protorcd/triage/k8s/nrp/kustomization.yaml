@@ -1,0 +1,7 @@
+# NRP (Nautilus): Ceph block volume and an haproxy Ingress on <name>.nrp-nautilus.io.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+  - pvc.yaml
+  - ingress.yaml

@@ -1,0 +1,14 @@
+# Cluster-wide, so not part of the overlay: apply it once, and only if
+# `kubectl get storageclass` shows no gp3 class. Needs cluster-admin.
+#   kubectl apply -f k8s/aws/storageclass-gp3.yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+volumeBindingMode: WaitForFirstConsumer      # create the volume in the pod's zone
+allowVolumeExpansion: true
+reclaimPolicy: Retain                        # deleting the PVC keeps the EBS volume

@@ -1,0 +1,24 @@
+# The way in from outside on AWS: a Network Load Balancer, created by the AWS Load
+# Balancer Controller. Its DNS name (kubectl get svc protorcd-triage-lb) is the origin
+# to put behind CloudFront, or the TRIAGE_PUBLIC_URL host.
+#
+# Port 80 is plain HTTP. A browser on the https Smart Labeler page refuses a ws://
+# WebSocket, so reviewers need TLS in front: set ACM_CERT_ARN in settings.env (deploy.sh
+# then adds a TLS listener on 443) or put CloudFront in front.
+#
+# NLB TCP connections idle out after 350 s; uvicorn's 20 s pings keep review sockets open.
+apiVersion: v1
+kind: Service
+metadata:
+  name: protorcd-triage-lb
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-type: external
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: HTTP
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-path: /healthz
+spec:
+  type: LoadBalancer
+  selector: {app: protorcd-triage}
+  ports:
+    - {name: http, port: 80, targetPort: http}

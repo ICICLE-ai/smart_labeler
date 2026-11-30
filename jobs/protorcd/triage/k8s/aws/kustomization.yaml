@@ -1,0 +1,7 @@
+# AWS (EKS): an EBS gp3 volume and a Network Load Balancer in front of the pod.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+  - pvc.yaml
+  - service-lb.yaml

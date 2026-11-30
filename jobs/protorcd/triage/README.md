@@ -11,7 +11,7 @@ batches of proposals to the reviewer until the round budget is spent.
 | [`serving/`](serving/README.md) | ProtoRCD `session_manager.py` (worker thread + label queue) and `crops.py`, copied unchanged |
 | [`triage_service/`](triage_service/README.md) | Ours: FastAPI app, WebSocket protocol, datasets, journals, validation, export |
 | [`tests/`](tests/README.md) | End-to-end tests over synthetic stage-1/2 files |
-| `Dockerfile`, [`k8s/`](k8s/README.md) | Container and an NRP deployment template |
+| `Dockerfile`, [`scripts/`](scripts/), [`k8s/`](k8s/README.md) | Container, build and deploy scripts, and NRP and AWS manifests |
 
 ## Run it
 
@@ -133,11 +133,14 @@ any time, and the reviewer then **validates**:
   - Background is left out unless `?include_background=true`.
   - Deferred proposals are left out.
 
-## Deploying on NRP
+## Deploying on NRP or AWS
 
-Fill in the placeholders in [k8s/triage-service.yaml](k8s/triage-service.yaml): image,
-storage class, ingress class and hostname, S3 endpoint, CORS origin. Create the
-`protorcd-triage` secret described at its top, then `kubectl apply`.
+```bash
+scripts/build.sh 1.0.0                    # linux/amd64 image, pushed to ghcr.io
+cp k8s/nrp/settings.env.example k8s/nrp/settings.env   # or k8s/aws/..., then fill it in
+TRIAGE_API_TOKEN=$(openssl rand -hex 32) scripts/deploy.sh nrp   # or aws
+```
 
-The manifest uses one replica with the `Recreate` strategy and a persistent volume at
-`/data`. Size memory at about 0.8 GB per loaded 100k-proposal dataset.
+Both targets run one replica with the `Recreate` strategy and a 128 Gi volume at `/data`.
+NRP adds an haproxy Ingress; AWS adds a Network Load Balancer. Prerequisites, TLS on
+AWS, and moving between the two: [k8s/README.md](k8s/README.md).

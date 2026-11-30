@@ -1,7 +1,15 @@
 # ProtoRCD triage service (CPU only: the triage core needs numpy + scikit-learn, no torch).
-# Build from this folder:  docker build -t protorcd-triage .
-# Run:                     docker run -p 8000:8000 -v $PWD/triage_data:/data protorcd-triage
-FROM python:3.12-slim
+# Build and push for NRP / AWS:  scripts/build.sh <tag>   (linux/amd64, see k8s/README.md)
+# Build and run locally:         scripts/build.sh dev --local
+#                                docker run -p 8000:8000 -v protorcd-triage-data:/data protorcd-triage:dev
+FROM python:3.12-slim-bookworm
+
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="protorcd-triage" \
+      org.opencontainers.image.source="https://github.com/ICICLE-ai/smart_labeler" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

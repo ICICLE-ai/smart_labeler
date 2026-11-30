@@ -1,0 +1,7 @@
+# What NRP and AWS share. Not applied on its own: scripts/deploy.sh applies an overlay
+# (../nrp or ../aws), which adds the volume and the way in from outside the cluster.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deployment.yaml
+  - service.yaml
