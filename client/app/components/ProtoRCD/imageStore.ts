@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { getImage } from "~/utils/utils";
+import { getImageWithToken } from "~/utils/utils";
 import { joinImagePath } from "./api";
 
 const MAX_PARALLEL_FETCHES = 6;
@@ -212,7 +212,7 @@ export function createImageStore(pipeId: string, system: string, imageDir: strin
    const fetchOnce = async (path: string): Promise<Blob> => {
       let url: string;
       try {
-         url = await getImage(path, pipeId, system, { "tapis-token": { access_token: token } });
+         url = await getImageWithToken(path, pipeId, system, token);
       } catch (e) {
          const status = Number(/(\d{3})\s*$/.exec(String((e as Error)?.message))?.[1]);
          throw Number.isFinite(status) ? new ImageError(`Tapis error ${status}`, status) : e;
