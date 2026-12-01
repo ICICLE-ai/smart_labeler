@@ -1,0 +1,13 @@
+# An EBS volume lives in one availability zone, and the pod is scheduled there with it.
+# Needs the EBS CSI driver add-on. storageclass-gp3.yaml defines a gp3 class if the
+# cluster has none (EKS only ships gp2); deploy.sh sets the class from STORAGE_CLASS.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: protorcd-triage-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: gp3
+  resources:
+    requests:
+      storage: 128Gi                         # uploaded datasets + session journals + image cache

@@ -402,8 +402,19 @@ export const getImage = async (
    system: string,
    cookie: any,
    signal?: AbortSignal,
+): Promise<string> =>
+   getImageWithToken(path, pipeId, system, cookie["tapis-token"]?.["access_token"] ?? "", signal);
+
+// Takes the token itself. Callers that already hold it use this rather than
+// wrapping it in a cookie-shaped object: client/Dockerfile rewrites the cookie
+// lookup above to ["X-Tapis-Token"] at build time, which such an object misses.
+export const getImageWithToken = async (
+   path: string,
+   pipeId: string,
+   system: string,
+   token: string,
+   signal?: AbortSignal,
 ): Promise<string> => {
-   const token = cookie["tapis-token"]?.["access_token"] ?? "";
    const lower = path.toLowerCase();
    const isTiff = lower.endsWith(".tif") || lower.endsWith(".tiff");
 
@@ -582,10 +593,17 @@ export const sam3Predictions = async (
 
 export enum TYPE {
    DETECTION = "DETECTION",
+   /** Detection by ProtoRCD: proposal + embedding jobs, then human-in-the-loop triage. */
+   PROTORCD = "PROTORCD",
    CLASSIFICATION = "CLASSIFICATION",
    SEGMENTATION = "SEGMENTATION",
    VIDEO_SEGMENTATION = "VIDEO_SEGMENTATION",
 }
+
+/** Pipeline types that belong to object detection (listed and created together). */
+export const DETECTION_TYPES: string[] = [TYPE.DETECTION, TYPE.PROTORCD];
+export const isDetectionType = (type?: string | null): boolean =>
+   !!type && DETECTION_TYPES.includes(type);
 
 export enum JobStatus {
    PENDING = "PENDING",

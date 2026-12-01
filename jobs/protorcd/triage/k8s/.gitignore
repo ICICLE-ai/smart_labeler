@@ -1,0 +1,4 @@
+# Per-deployment settings: copied from settings.env.example and filled in locally.
+*/settings.env
+# Scratch folders scripts/deploy.sh renders into and removes.
+.deploy.*/

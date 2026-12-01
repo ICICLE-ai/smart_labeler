@@ -1,0 +1,88 @@
+Bootstrap: docker
+From: python:3.12-bookworm
+
+# Debian 12. Bullseye (11) is past its end of life and its security packages are
+# gone from the mirrors, so a bullseye image can no longer install anything.
+
+# Build from this folder:  apptainer build protorcd_embed.sif embed.def
+# Run:  apptainer run --nv --bind /path/to/weights:/weights protorcd_embed.sif \
+#           --coco /data/out/proposals.coco.json --image_dir /data/images \
+#           --output_dir /data/out/embeddings \
+#           --dinov3_weights /weights/dinov3_vith16plus_pretrain_lvd1689m-7c1da9a5.pth
+
+%files
+    ../LICENSE /app/protorcd/LICENSE
+    __init__.py /app/protorcd/embed/__init__.py
+    bioclip.py /app/protorcd/embed/bioclip.py
+    crops.py /app/protorcd/embed/crops.py
+    dinov3.py /app/protorcd/embed/dinov3.py
+    insid3_debias.py /app/protorcd/embed/insid3_debias.py
+    masks.py /app/protorcd/embed/masks.py
+    proposals.py /app/protorcd/embed/proposals.py
+    run_embed.py /app/protorcd/embed/run_embed.py
+
+%environment
+    export PATH="/usr/local/bin:$PATH"
+    export PYTHONPATH="/app/protorcd:$PYTHONPATH"
+    # Local DINOv3 checkout so torch.hub needs no network at runtime. Weights are gated
+    # and NOT baked in: pass --dinov3_weights (or PROTORCD_DINOV3_WEIGHTS).
+    export PROTORCD_DINOV3_REPO=/opt/dinov3
+    export LC_ALL=C.UTF-8
+    export LANG=C.UTF-8
+    # Apptainer mounts $HOME, and Python would load the user's ~/.local packages ahead
+    # of the image's (e.g. a different torch). Only the image's packages are used.
+    export PYTHONNOUSERSITE=1
+
+%post
+    # Unprivileged and --fakeroot builds can leave /tmp unwritable inside the image,
+    # and apt needs it for its signature checks ("Couldn't create temporary file").
+    # When /tmp is the host's, bound in (unprivileged builds without --fakeroot), it
+    # is already writable and can't be chmod-ed, so a failure here is fine.
+    mkdir -p /tmp
+    chmod 1777 /tmp 2>/dev/null || true
+    apt-get update
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        git \
+        libgl1 \
+        libglib2.0-0
+    rm -rf /var/lib/apt/lists/*
+
+    python3 -m pip install --upgrade pip
+    # torch from the CUDA 12.6 index, first. PyPI's default torch is built for CUDA 13,
+    # which dropped Volta (sm_70): Pitzer's and Expanse's V100s would fail with "no
+    # kernel image is available". The install below keeps this torch.
+    pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu126 \
+        "torch==2.9.1" "torchvision==0.24.1"
+    python3 -c "import torch; f = torch._C._cuda_getArchFlags(); assert 'sm_70' in f, f; print('torch', torch.__version__, f)"
+
+    pip install --no-cache-dir \
+        numpy \
+        Pillow \
+        tqdm \
+        pycocotools \
+        pybioclip \
+        open-clip-torch
+
+    git clone --depth 1 https://github.com/facebookresearch/dinov3.git /opt/dinov3
+    if [ -f /opt/dinov3/requirements.txt ]; then
+        pip install --no-cache-dir -r /opt/dinov3/requirements.txt
+    fi
+
+    # Fail the build, not the job on the cluster, on a dependency conflict (e.g. a
+    # package that wanted a different torch), or if a model package doesn't import.
+    pip check
+    PYTHONNOUSERSITE=1 python3 -c "import torch, torchvision, open_clip, bioclip, pycocotools"
+    python3 -c "import torch; f = torch._C._cuda_getArchFlags(); assert 'sm_70' in f, f"
+
+    chmod -R a+rX /app/protorcd /opt/dinov3
+    chmod 755 /app/protorcd/embed/run_embed.py
+
+%runscript
+    exec python3 /app/protorcd/embed/run_embed.py "$@"
+
+%labels
+    Maintainer "Brijesh Nanda <brundayogananda.1@osu.edu>"
+    Version "1.0.1"
+    Appname "ProtoRCD Embed"
+    Description "ProtoRCD DINOv3 / BioCLIP proposal embeddings keyed by COCO annotation id"

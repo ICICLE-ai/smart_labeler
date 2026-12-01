@@ -1,5 +1,8 @@
 import os
 
+import protorcd_scripts
+from bind_inputs import localize_file_inputs
+
 from db import *
 from utils import (
     get_gpu_queue,
@@ -310,3 +313,120 @@ class ObjectClassification:
             print("Error submitting classification job "
                   f"(HTTP {res.get('httpStatus')}): {res.get('message')}")
         return res
+
+
+# Where each ProtoRCD job writes inside its output (archive) directory.
+PROTORCD_PROPOSALS_FILE = protorcd_scripts.PROPOSALS_FILE
+protorcd_embedding_file = protorcd_scripts.embedding_file
+
+
+def _protorcd_job(digid, body, *, app, name, description, mounts, app_args):
+    """Tapis job body shared by both ProtoRCD stages.
+
+    The apps use the Singularity runtime with an oras://ghcr.io image as their
+    containerImage, so Apptainer pulls the image itself and keeps it in the user's
+    own cache; nothing is staged for it here.
+
+    `mounts` is a list of (input name, Tapis directory, container dir); each is
+    staged into the job directory and bind-mounted at /<container dir>.
+    """
+    system = body["system"]
+    binds = ["$PWD/output:/output"] + [f"$PWD/{target}:/{target}" for _, _, target in mounts]
+    return {
+        "name": job_name(body, name),
+        **get_app_config(app, system),
+        "description": description,
+        "nodeCount": body.get("node_count", HPC_NUMBER_OF_NODES),
+        "coresPerNode": body.get("cores_per_node", HPC_CORES_PER_NODE),
+        "memoryMB": body.get("memory_mb", HPC_MEMORY_MB),
+        "maxMinutes": body.get("max_minutes", HPC_MAX_RUNTIME_MINUTES),
+        "execSystemId": system,
+        "execSystemLogicalQueue": get_gpu_queue(system),
+        "archiveSystemId": system,
+        "archiveSystemDir": body["outputDir"],
+        "fileInputs": [
+            {
+                "name": input_name,
+                "autoMountLocal": True,
+                "sourceUrl": f"tapis://{system}{directory}",
+                "targetPath": target,
+            }
+            for input_name, directory, target in mounts
+        ],
+        "parameterSet": {
+            "appArgs": [{"name": f"arg {i}", "arg": str(a)} for i, a in enumerate(app_args)],
+            "schedulerOptions": [
+                {"arg": "-G 1", "name": "gpu_per_node"},
+                {"name": "slurm account", "arg": f"-A {get_slurmaccount(digid)}"},
+                {"name": "job name", "arg": "--job-name=protorcd"},
+            ],
+            "containerArgs": [
+                # GPU access inside the container; harmless if the app already passes it.
+                {"name": "gpu", "arg": "--nv"},
+                {"name": "binding", "arg": "--bind " + ",".join(binds)},
+            ],
+            "archiveFilter": {"includeLaunchFiles": False},
+        },
+    }
+
+
+def _record_protorcd_job(res, what, on_success):
+    sid = res.get("uuid") if res.get("status") == "success" else None
+    if sid:
+        print(f"{what} job submitted successfully with UUID: {sid}")
+        on_success(sid)
+    else:
+        print(f"Error submitting {what} job (HTTP {res.get('httpStatus')}): {res.get('message')}")
+    return res
+
+
+class ProtoRCDDetect:
+    """Stage 1: SAM3 proposals over an image directory -> <outputDir>/proposals.coco.json."""
+
+    @staticmethod
+    def run(digid, token, body, secret):
+        data = _protorcd_job(
+            digid, body,
+            app="protorcd_detect",
+            name="ProtoRCD proposals",
+            description="ProtoRCD stage 1: SAM3 proposals exported as COCO",
+            mounts=protorcd_scripts.detect_mounts(body),
+            app_args=protorcd_scripts.detect_args(body),
+        )
+        # The SAM3 checkpoint is gated on Hugging Face.
+        apply_hf_token(data, secret)
+        # Inputs already on the exec system are bind-mounted instead of copied in.
+        data = localize_file_inputs(data, token)
+        print("Submitting ProtoRCD detect job with data:", data)
+        res = submit_tapis_job(data, token)
+        return _record_protorcd_job(res, "ProtoRCD detect", lambda sid: update_protorcd(
+            digid, {"detect_config": body, "detect_job_id": sid}))
+
+
+class ProtoRCDEmbed:
+    """Stage 2: embeddings of every proposal in the stage-1 COCO file, one .npz per model.
+
+    A pipeline may run several of these, e.g. DINOv3 and BioCLIP as two parallel jobs,
+    or both models in one job; triage picks the files from whichever have finished.
+    """
+
+    @staticmethod
+    def run(digid, token, body, secret):
+        data = _protorcd_job(
+            digid, body,
+            app="protorcd_embed",
+            name="ProtoRCD embeddings",
+            description="ProtoRCD stage 2: DINOv3 / BioCLIP proposal embeddings",
+            mounts=protorcd_scripts.embed_mounts(body),
+            app_args=protorcd_scripts.embed_args(body),
+        )
+        apply_hf_token(data, secret)
+        data = localize_file_inputs(data, token)
+        print("Submitting ProtoRCD embed job with data:", data)
+        res = submit_tapis_job(data, token)
+        def record(sid):
+            add_protorcd_embed_job(digid, sid, body)
+            # New embeddings may replace files a registered triage dataset was built from.
+            update_protorcd(digid, {"triage_dataset_id": "", "triage_dataset_key": ""})
+
+        return _record_protorcd_job(res, "ProtoRCD embed", record)

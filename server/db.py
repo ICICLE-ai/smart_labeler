@@ -237,6 +237,53 @@ execute_query("ALTER TABLE annotator_configuration ADD COLUMN IF NOT EXISTS file
 execute_query("ALTER TABLE annotator_configuration ADD COLUMN IF NOT EXISTS annotationSystem TEXT DEFAULT ''", None)
 execute_query('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE', None)
 
+# ProtoRCD pipelines: the proposal job, the embedding jobs (any number, each
+# running one or more models) and the triage dataset/session they feed. Configs
+# are stored as JSON text so the forms can grow without a migration per field.
+# `id` is SERIAL only because execute_query reads LASTVAL() after every INSERT.
+execute_query(
+    """CREATE TABLE IF NOT EXISTS protorcd(
+        id SERIAL PRIMARY KEY,
+        parentpipeline INTEGER UNIQUE REFERENCES pipeline(pipelineid),
+        detect_config TEXT DEFAULT '',
+        detect_job_id TEXT DEFAULT '',
+        embed_jobs TEXT DEFAULT '',
+        triage_files TEXT DEFAULT '',
+        triage_dataset_id TEXT DEFAULT '',
+        triage_dataset_key TEXT DEFAULT '',
+        triage_session_id TEXT DEFAULT '',
+        triage_config TEXT DEFAULT '',
+        review TEXT DEFAULT ''
+    )""",
+    None,
+)
+# Tables created before embedding jobs became a list.
+execute_query("ALTER TABLE protorcd ADD COLUMN IF NOT EXISTS embed_jobs TEXT DEFAULT ''", None)
+# ... and before triage could use files the user already had.
+execute_query("ALTER TABLE protorcd ADD COLUMN IF NOT EXISTS triage_files TEXT DEFAULT ''", None)
+# ... and before triage results could be reviewed in the annotator.
+execute_query("ALTER TABLE protorcd ADD COLUMN IF NOT EXISTS review TEXT DEFAULT ''", None)
+
+# Scripts that run a ProtoRCD stage on the cluster without Tapis. They are fetched by
+# id with a plain curl from the cluster, so the id is long and random and the
+# scripts hold no secrets. `seq` exists only because execute_query reads LASTVAL()
+# after every INSERT.
+execute_query(
+    """CREATE TABLE IF NOT EXISTS protorcd_script(
+        seq SERIAL,
+        id TEXT PRIMARY KEY,
+        parentpipeline INTEGER REFERENCES pipeline(pipelineid),
+        stage TEXT NOT NULL,
+        created TEXT NOT NULL,
+        config TEXT NOT NULL,
+        cluster TEXT NOT NULL,
+        outputs TEXT NOT NULL,
+        batch TEXT NOT NULL,
+        interactive TEXT NOT NULL
+    )""",
+    None,
+)
+
 _default_system = os.getenv("DEFAULT_SYSTEM", "expanse-tapis-static")
 execute_query(
     f"ALTER TABLE object_detection ALTER COLUMN system SET DEFAULT '{_default_system}'",
@@ -370,6 +417,8 @@ def delete_pipeline(pipeline_id, user):
     anything that still goes wrong is raised rather than hidden.
     """
     statements = (
+        ("DELETE FROM protorcd WHERE parentpipeline = %s", (pipeline_id,)),
+        ("DELETE FROM protorcd_script WHERE parentpipeline = %s", (pipeline_id,)),
         # object_detection points at query_image_configuration, so it goes first.
         ("DELETE FROM object_detection WHERE parentpipeline = %s", (pipeline_id,)),
         ("DELETE FROM query_image_configuration WHERE parentpipelineid = %s", (pipeline_id,)),
@@ -738,3 +787,92 @@ def get_latest_query_image_configuration_id(parentpipeid):
         (parentpipeid,),
     )
     return rows[0]["id"] if rows else None
+
+
+####### ProtoRCD ##################################
+
+# JSON fields and their value when unset. embed_jobs is a list of
+# {"job_id", "config", "submitted"}, oldest first.
+_PROTORCD_JSON_FIELDS = {"detect_config": dict, "embed_jobs": list, "triage_files": dict, "triage_config": dict,
+                         "review": dict}
+_PROTORCD_FIELDS = (
+    "detect_config", "detect_job_id", "embed_jobs", "triage_files",
+    "triage_dataset_id", "triage_dataset_key", "triage_session_id", "triage_config", "review",
+)
+
+
+def get_protorcd(pipeline_id):
+    """The pipeline's ProtoRCD record, with JSON fields decoded (empty when unset)."""
+    rows = execute_query("SELECT * FROM protorcd WHERE parentpipeline = %s", (pipeline_id,))
+    row = dict(rows[0]) if rows else {f: "" for f in _PROTORCD_FIELDS}
+    for key, empty in _PROTORCD_JSON_FIELDS.items():
+        try:
+            value = json.loads(row.get(key) or "null")
+        except (TypeError, ValueError):
+            value = None
+        row[key] = value if isinstance(value, empty) else empty()
+    return row
+
+
+def add_protorcd_embed_job(pipeline_id, job_id, config):
+    """Append an embedding job to the pipeline's list, atomically."""
+    execute_query(
+        "INSERT INTO protorcd (parentpipeline) VALUES (%s) ON CONFLICT (parentpipeline) DO NOTHING",
+        (pipeline_id,),
+    )
+    entry = {"job_id": job_id, "config": config, "submitted": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    execute_query(
+        "UPDATE protorcd SET embed_jobs = (COALESCE(NULLIF(embed_jobs, ''), '[]')::jsonb || %s::jsonb)::text "
+        "WHERE parentpipeline = %s",
+        (json.dumps([entry]), pipeline_id),
+    )
+
+
+def add_protorcd_script(script_id, pipeline_id, stage, config, cluster, outputs, batch, interactive):
+    execute_query(
+        "INSERT INTO protorcd_script (id, parentpipeline, stage, created, config, cluster, outputs, batch, interactive) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (script_id, pipeline_id, stage, time.strftime("%Y-%m-%dT%H:%M:%S%z"), json.dumps(config),
+         json.dumps(cluster), json.dumps(outputs), batch, interactive),
+    )
+
+
+def get_protorcd_script(script_id):
+    rows = execute_query("SELECT * FROM protorcd_script WHERE id = %s", (script_id,))
+    return dict(rows[0]) if rows else None
+
+
+def latest_protorcd_scripts(pipeline_id):
+    """The newest script of each stage, without the script bodies."""
+    rows = execute_query(
+        "SELECT DISTINCT ON (stage) id, stage, created, config, cluster, outputs FROM protorcd_script "
+        "WHERE parentpipeline = %s ORDER BY stage, created DESC",
+        (pipeline_id,),
+    )
+    return {r["stage"]: {"id": r["id"], "stage": r["stage"], "created": r["created"],
+                         "config": json.loads(r["config"]), "cluster": json.loads(r["cluster"]),
+                         "outputs": json.loads(r["outputs"])} for r in rows}
+
+
+def update_protorcd(pipeline_id, updates):
+    """Create the pipeline's ProtoRCD row if needed, then set the given fields."""
+    execute_query(
+        "INSERT INTO protorcd (parentpipeline) VALUES (%s) ON CONFLICT (parentpipeline) DO NOTHING",
+        (pipeline_id,),
+    )
+    fields, values = [], []
+    for key, value in updates.items():
+        if key not in _PROTORCD_FIELDS:
+            continue
+        if key in _PROTORCD_JSON_FIELDS and not isinstance(value, str):
+            value = json.dumps(value)
+        fields.append(f"{key} = %s")
+        values.append(value if value is not None else "")
+    if not fields:
+        return False
+    values.append(pipeline_id)
+    execute_query(
+        f"UPDATE protorcd SET {', '.join(fields)} WHERE parentpipeline = %s",
+        tuple(values),
+    )
+    return True

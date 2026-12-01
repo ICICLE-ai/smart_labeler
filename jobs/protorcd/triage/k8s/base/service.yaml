@@ -1,0 +1,9 @@
+# In-cluster address. Smart Labeler's server uses it as TRIAGE_SERVICE_URL
+# (http://protorcd-triage) when it runs in the same namespace.
+apiVersion: v1
+kind: Service
+metadata:
+  name: protorcd-triage
+spec:
+  selector: {app: protorcd-triage}
+  ports: [{port: 80, targetPort: http, name: http}]

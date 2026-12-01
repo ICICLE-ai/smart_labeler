@@ -1,0 +1,55 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: protorcd-triage
+  labels: {app: protorcd-triage}
+spec:
+  replicas: 1                                # sessions are in-process: exactly one replica
+  strategy: {type: Recreate}                 # RWO volume; never run two pods at once
+  selector:
+    matchLabels: {app: protorcd-triage}
+  template:
+    metadata:
+      labels: {app: protorcd-triage}
+    spec:
+      securityContext:
+        # The image runs as uid 1000, and a fresh volume is owned by root. fsGroup makes
+        # /data writable; OnRootMismatch skips re-chowning 128 Gi on every start.
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: triage
+          image: protorcd-triage                 # replaced by scripts/deploy.sh (IMAGE:TAG)
+          ports: [{containerPort: 8000, name: http}]
+          env:
+            - {name: TRIAGE_DATA_DIR, value: /data}
+          envFrom:
+            # TRIAGE_* / S3_* settings from the overlay's settings.env (deploy.sh).
+            - configMapRef: {name: protorcd-triage-config}
+            # TRIAGE_API_TOKEN, created once by deploy.sh and never in git.
+            - secretRef: {name: protorcd-triage}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+          resources:
+            # A pool holds N x (D_dinov3 + D_bioclip) float32 per loaded dataset:
+            # 100k proposals x (1280 + 768) ~ 0.8 GB. Size memory for pool_cache_size of them.
+            requests: {cpu: "2", memory: 8Gi}
+            limits: {cpu: "4", memory: 10Gi}
+          startupProbe:
+            # The first start on a full volume lists every stored dataset and journal.
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 30
+            timeoutSeconds: 5
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: protorcd-triage-data}

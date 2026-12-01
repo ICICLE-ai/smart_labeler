@@ -5,11 +5,13 @@ import time
 
 import urllib.parse
 import base64
+import re
+import secrets
 
 import numpy as np
 import cv2
 
-from flask import send_file, abort, redirect, make_response, jsonify, request
+from flask import send_file, abort, redirect, make_response, jsonify, request, Response
 from flask_cors import CORS
 from flask_openapi3 import OpenAPI, APIBlueprint, Tag
 from flask_openapi3.models.info import Info
@@ -34,7 +36,15 @@ from schemas import (
     ClassSupportTensorUpdate, ObjectDetectionUpdate,
     JobStatusOut, IsAdminOut,
     VaultSecretWrite, VaultSecretRead,
+    ProtoRCDDetectJobRequest, ProtoRCDEmbedJobRequest, ProtoRCDTriageFilesRequest,
+    ProtoRCDTriageSessionRequest,
+    ProtoRCDExportQuery, ProtoRCDReviewRequest, ProtoRCDScriptRequest, ProtoRCDScriptPath,
 )
+import protorcd
+import protorcd_scripts
+from pydantic import ValidationError
+from werkzeug.exceptions import HTTPException
+from protorcd import TriageError
 
 
 os.environ.setdefault("APP_CONFIG_PATH", "./config.yaml")
@@ -123,6 +133,12 @@ patra_blp = APIBlueprint("patra", __name__, url_prefix="/patra",
 vault_blp = APIBlueprint("vault", __name__, url_prefix="/api/vault",
                          abp_tags=[Tag(name="Vault", description="Tapis vault secrets")],
                          abp_security=_auth_sec)
+
+protorcd_blp = APIBlueprint("protorcd", __name__, url_prefix="/protorcd",
+                            abp_tags=[Tag(name="ProtoRCD", description=(
+                                "ProtoRCD detection: proposal and embedding jobs, the "
+                                "human-in-the-loop triage session, then review in the annotator"))],
+                            abp_security=_auth_sec)
 
 
 # ── Auth endpoints ────────────────────────────────────────────────────────────
@@ -934,6 +950,335 @@ def test_pipe(pipeline, user):
     is_user_pipeline(pipeline, user)
 
 
+# ── ProtoRCD ──────────────────────────────────────────────────────────────────
+@app.errorhandler(TriageError)
+def _triage_error(e):
+    # Same keys the client reads from job-submission failures.
+    return jsonify({"status": "error", "description": e.message, "detail": e.message}), e.status
+
+
+@protorcd_blp.errorhandler(HTTPException)
+def _protorcd_http_error(e):
+    # abort() renders HTML by default, which the UI cannot show; answer in JSON under
+    # the keys the client reads, so every refusal on these routes explains itself.
+    return jsonify({"status": "error", "description": e.description, "detail": e.description}), e.code
+
+
+def _own_pipeline(pipe_id, user):
+    if not is_user_pipeline(pipe_id, user):
+        abort(404, description=f"Pipeline not found: {pipe_id}")
+
+
+def _protorcd_view(pipe_id):
+    rec = get_protorcd(pipe_id)
+    return {
+        "detect_config": rec["detect_config"] or None,
+        "detect_job_id": rec["detect_job_id"] or None,
+        "embed_jobs": rec["embed_jobs"],
+        "triage_files": rec["triage_files"] or None,
+        "triage_session_id": rec["triage_session_id"] or None,
+        "triage_config": rec["triage_config"] or None,
+        "review": rec["review"] or None,
+        # The newest self-run script of each stage, by stage.
+        "scripts": latest_protorcd_scripts(pipe_id),
+        "script_defaults": {"account": get_slurmaccount(pipe_id) or "", "images": protorcd_scripts.DEFAULT_IMAGES},
+        "triage_service_configured": protorcd.configured(),
+        "proposals_file": PROTORCD_PROPOSALS_FILE,
+    }
+
+
+def _hf_secret(user, token):
+    try:
+        return read_vault_secret("hftoken", user, token, False)
+    except Exception as e:
+        print(f"Error reading vault secret: {e}")
+        return None
+
+
+@protorcd_blp.get("/<int:pipeId>", summary="ProtoRCD job configs, job ids and triage session")
+def protorcd_get(path: PipeIdPath):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    return jsonify(_protorcd_view(path.pipeId))
+
+
+@protorcd_blp.post("/<int:pipeId>/detect-job",
+                   summary="Submit the ProtoRCD proposal job (SAM3 -> proposals.coco.json)")
+def protorcd_detect_job(path: PipeIdPath, body: ProtoRCDDetectJobRequest):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    _check_prompts(body, tapis=True)
+    return job_submission_response(
+        ProtoRCDDetect.run(path.pipeId, token, body.model_dump(), _hf_secret(user, token)),
+        "The ProtoRCD proposal job",
+    )
+
+
+@protorcd_blp.post("/<int:pipeId>/embed-job",
+                   summary="Submit a ProtoRCD embedding job (one .npz per selected model)")
+def protorcd_embed_job(path: PipeIdPath, body: ProtoRCDEmbedJobRequest):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    _check_models(body)
+    return job_submission_response(
+        ProtoRCDEmbed.run(path.pipeId, token, body.model_dump(), _hf_secret(user, token)),
+        "The ProtoRCD embedding job",
+    )
+
+
+def _check_prompts(body, tapis):
+    # Tapis joins app arguments into one command line, so its prompts must be single
+    # words; a script quotes each one.
+    pattern = r"[A-Za-z0-9_\-]+" if tapis else r"[A-Za-z0-9_\- ]+"
+    bad = [p for p in body.text_prompt if not re.fullmatch(pattern, p)]
+    if bad:
+        abort(400, description=(f"Text prompts must be single words for Tapis jobs: {bad}" if tapis else
+                                f"Text prompts may hold letters, digits, spaces, '-' and '_': {bad}"))
+
+
+def _check_models(body):
+    unknown = [m for m in body.models if m not in ("dinov3", "dinov3_debiased", "bioclip")]
+    if unknown or not body.models:
+        abort(400, description=f"Unknown embedding models: {unknown or 'none selected'}")
+    if len(set(body.models)) != len(body.models):
+        abort(400, description="Each model may be selected once.")
+
+
+@protorcd_blp.post("/<int:pipeId>/scripts",
+                   summary="Render a stage as scripts to run on the cluster without Tapis (sbatch and interactive)")
+def protorcd_create_script(path: PipeIdPath, body: ProtoRCDScriptRequest):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    schema = ProtoRCDDetectJobRequest if body.stage == "detect" else ProtoRCDEmbedJobRequest
+    try:
+        config = schema.model_validate(body.config)
+    except ValidationError as e:
+        abort(400, description="; ".join(f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in e.errors()))
+    if body.stage == "detect":
+        _check_prompts(config, tapis=False)
+    else:
+        _check_models(config)
+    config = config.model_dump()
+    cluster = body.cluster.model_dump()
+    root = protorcd_scripts.system_root(config["system"], token, TAPIS_BASE_URL)
+    script_id = secrets.token_urlsafe(24)
+    rendered = {mode: protorcd_scripts.render(body.stage, config, cluster, root=root, pipeline_id=path.pipeId,
+                                              mode=mode, script_id=script_id)
+                for mode in ("batch", "interactive")}
+    outputs = protorcd_scripts.outputs(body.stage, config)
+    add_protorcd_script(script_id, path.pipeId, body.stage, config, cluster, outputs,
+                        rendered["batch"], rendered["interactive"])
+    if body.stage == "detect":
+        # The embedding form is pre-filled from the latest proposal run, Tapis or not.
+        update_protorcd(path.pipeId, {"detect_config": config, "detect_job_id": ""})
+    return jsonify(latest_protorcd_scripts(path.pipeId)[body.stage]), 201
+
+
+# Deliberately unauthenticated: fetched with curl on the cluster. The id is 192 random
+# bits and the script holds no secrets (see protorcd_scripts).
+@protorcd_blp.get("/scripts/<script_id>/<name>",
+                  summary="Download a generated script (no token needed; the link is the secret)")
+def protorcd_download_script(path: ProtoRCDScriptPath):
+    name = path.name
+    if name not in ("sbatch.sh", "interactive.sh"):
+        abort(404, description="Unknown script.")
+    row = get_protorcd_script(path.script_id)
+    if row is None:
+        abort(404, description="No such script.")
+    content = row["batch"] if name == "sbatch.sh" else row["interactive"]
+    return Response(content, mimetype="text/x-shellscript",
+                    headers={"Content-Disposition": f'inline; filename="protorcd-{row["stage"]}-{name}"'})
+
+
+def _triage_inputs(rec, token):
+    """(inputs, None) from the user's own files when set, else from the finished embed
+    jobs; or (None, why not yet)."""
+    if rec["triage_files"]:
+        return protorcd.files_inputs(rec["triage_files"]), None
+    statuses = {}
+    for job in rec["embed_jobs"]:
+        status = _get_tapis_job_status(job["job_id"], token)
+        statuses[job["job_id"]] = status.get("status") if status else None
+    return protorcd.select_inputs(rec["embed_jobs"], statuses)
+
+
+@protorcd_blp.put("/<int:pipeId>/triage/files",
+                  summary="Triage existing proposals and embeddings instead of the embedding jobs' outputs")
+def protorcd_set_triage_files(path: PipeIdPath, body: ProtoRCDTriageFilesRequest):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    files = {k: v.strip() for k, v in body.model_dump().items()}
+    if files["dinov3Path"] == files["bioclipPath"]:
+        abort(400, description="The DINOv3 and BioCLIP embeddings must be two different files.")
+    update_protorcd(path.pipeId, {"triage_files": files})
+    return jsonify(_protorcd_view(path.pipeId))
+
+
+@protorcd_blp.delete("/<int:pipeId>/triage/files",
+                     summary="Go back to triaging the embedding jobs' outputs")
+def protorcd_clear_triage_files(path: PipeIdPath):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    update_protorcd(path.pipeId, {"triage_files": {}})
+    return jsonify(_protorcd_view(path.pipeId))
+
+
+@protorcd_blp.get("/<int:pipeId>/triage/inputs",
+                  summary="Whether triage can start, and which files it would use")
+def protorcd_triage_inputs(path: PipeIdPath):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    inputs, problem = _triage_inputs(get_protorcd(path.pipeId), token)
+    return jsonify({"ready": inputs is not None, "inputs": inputs, "problem": problem})
+
+
+@protorcd_blp.post("/<int:pipeId>/triage/session",
+                   summary="Start a triage session on the embedding jobs' outputs or the user's own files")
+def protorcd_start_triage(path: PipeIdPath, body: ProtoRCDTriageSessionRequest):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    rec = get_protorcd(path.pipeId)
+    inputs, problem = _triage_inputs(rec, token)
+    if inputs is None:
+        raise TriageError(problem, 409)
+
+    labels = {str(i + 1): name.strip() for i, name in enumerate(body.labels)}
+    if any(not name for name in labels.values()) or len(set(labels.values())) != len(labels):
+        abort(400, description="Class names must be non-empty and distinct.")
+
+    key = protorcd.dataset_key(inputs, labels)
+    dataset_id = rec["triage_dataset_id"]
+    if rec["triage_dataset_key"] != key or not protorcd.dataset_exists(dataset_id):
+        dataset_id = protorcd.register_dataset(f"pipeline {path.pipeId}", inputs, labels, token)
+        update_protorcd(path.pipeId, {"triage_dataset_id": dataset_id, "triage_dataset_key": key})
+
+    # A pipeline has one active session; starting another replaces it.
+    if rec["triage_session_id"]:
+        try:
+            protorcd.delete_session(rec["triage_session_id"])
+        except TriageError as e:
+            print(f"Could not delete previous triage session: {e.message}")
+
+    config = body.model_dump(exclude={"labels"})
+    state = protorcd.create_session(dataset_id, config)
+    update_protorcd(path.pipeId, {
+        "triage_session_id": state["session_id"],
+        # The inputs are kept so crops and exports use this session's files even after
+        # newer embedding jobs finish.
+        "triage_config": {**config, "labels": body.labels, "inputs": inputs},
+    })
+    return jsonify(protorcd.connection(state)), 201
+
+
+@protorcd_blp.get("/<int:pipeId>/triage/session",
+                  summary="Reconnect to the pipeline's triage session")
+def protorcd_get_triage(path: PipeIdPath):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    rec = get_protorcd(path.pipeId)
+    if not rec["triage_session_id"]:
+        abort(404, description="This pipeline has no triage session.")
+    state = protorcd.get_session(rec["triage_session_id"])
+    if state is None:
+        update_protorcd(path.pipeId, {"triage_session_id": ""})
+        abort(404, description="The triage session no longer exists; start a new one.")
+    # Classes added during the session become the defaults for the next one.
+    labels = [name for _, name in sorted((state.get("labels") or {}).items(), key=lambda kv: int(kv[0]))]
+    config = rec["triage_config"] or {}
+    if labels and labels != config.get("labels"):
+        update_protorcd(path.pipeId, {"triage_config": {**config, "labels": labels}})
+    return jsonify(protorcd.connection(state))
+
+
+@protorcd_blp.delete("/<int:pipeId>/triage/session",
+                     summary="Discard the pipeline's triage session")
+def protorcd_delete_triage(path: PipeIdPath):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    rec = get_protorcd(path.pipeId)
+    if rec["triage_session_id"]:
+        protorcd.delete_session(rec["triage_session_id"])
+        update_protorcd(path.pipeId, {"triage_session_id": ""})
+    return jsonify({"message": "Triage session discarded."})
+
+
+@protorcd_blp.get("/<int:pipeId>/triage/export",
+                  summary="COCO file of the triage labels; optionally also saved on the HPC system")
+def protorcd_export(path: PipeIdPath, query: ProtoRCDExportQuery):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    rec = get_protorcd(path.pipeId)
+    if not rec["triage_session_id"]:
+        abort(404, description="This pipeline has no triage session.")
+    coco = protorcd.export(rec["triage_session_id"], query.include_background)
+    saved_path = None
+    if query.save:
+        inputs = rec["triage_config"].get("inputs")
+        if not inputs:
+            abort(409, description="This session predates saving exports; start a new session to save on HPC.")
+        saved_path = f"{inputs['output_dir']}/triage_{rec['triage_session_id']}.coco.json"
+        protorcd.save_to_tapis(inputs["system"], saved_path, json.dumps(coco).encode(), token)
+    return jsonify({"saved_path": saved_path, "coco": coco})
+
+
+def _point_annotator_at(pipe_id, system, image_dir, annotation_path):
+    """Make the pipeline's annotator open these images with this annotation file."""
+    config = {"system": system, "srcImgDir": image_dir, "annotationFilePath": annotation_path,
+              "fileType": "coco", "annotationSystem": system}
+    configs = get_all_annotator_configurations(pipe_id)
+    if configs:
+        # The annotator opens the newest configuration.
+        update_annotator_configuration(configs[-1]["id"], config)
+    else:
+        create_annotator_configuration(pipe_id, config)
+
+
+@protorcd_blp.post("/<int:pipeId>/review",
+                   summary="Open the triage results in the annotator: write a review file on HPC and point the annotator at it")
+def protorcd_review(path: PipeIdPath, body: ProtoRCDReviewRequest):
+    token, user = getAuth(request)
+    _own_pipeline(path.pipeId, user)
+    rec = get_protorcd(path.pipeId)
+    session_id = rec["triage_session_id"]
+    if not session_id:
+        abort(404, description="This pipeline has no triage session.")
+    inputs = rec["triage_config"].get("inputs")
+    if not inputs:
+        abort(409, description="This session predates review files; start a new session to review it in the annotator.")
+
+    # Reopen the last review of this session unless asked for a fresh one: the
+    # reviewer saves their edits into that file, and rebuilding would lose them.
+    review = rec["review"]
+    if review.get("session_id") == session_id and not body.rebuild:
+        _point_annotator_at(path.pipeId, inputs["system"], inputs["image_dir"], review["path"])
+        return jsonify(review)
+
+    export = protorcd.export(session_id, include_background=True)
+    proposals = protorcd.read_json_from_tapis(inputs["system"], inputs["coco"], token) if body.includeUndecided else None
+    coco = protorcd.review_coco(export, proposals, flag_auto=body.flagAuto, include_background=body.includeBackground)
+    # A new file every time, so an earlier review (and its saved edits) is never overwritten.
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    review_path = f"{inputs['output_dir']}/triage_{session_id}.review-{stamp}.coco.json"
+    protorcd.save_to_tapis(inputs["system"], review_path, json.dumps(coco).encode(), token, what="the review file")
+    _point_annotator_at(path.pipeId, inputs["system"], inputs["image_dir"], review_path)
+
+    flags = [a.get("flag") for a in coco["annotations"]]
+    review = {
+        "session_id": session_id,
+        "path": review_path,
+        "system": inputs["system"],
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "options": body.model_dump(exclude={"rebuild"}),
+        "counts": {
+            "boxes": len(flags),
+            "auto_decided": flags.count(protorcd.REVIEW_FLAG_AUTO),
+            "needs_review": flags.count(protorcd.REVIEW_FLAG_NEEDS_REVIEW),
+        },
+    }
+    update_protorcd(path.pipeId, {"review": review})
+    return jsonify(review), 201
+
+
 # ── Register blueprints ───────────────────────────────────────────────────────
 app.register_api(auth_blp)
 app.register_api(pipes_blp)
@@ -944,6 +1289,7 @@ app.register_api(jobs_blp)
 app.register_api(admin_blp)
 app.register_api(patra_blp)
 app.register_api(vault_blp)
+app.register_api(protorcd_blp)
 
 
 if __name__ == "__main__":
