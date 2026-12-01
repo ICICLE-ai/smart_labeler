@@ -1,0 +1,16 @@
+# Gitleaks configuration, read automatically from the repository root by
+# .github/workflows/secret-scan.yml. Keeps every default rule and only adds the
+# exceptions below.
+[extend]
+useDefault = true
+
+# Known false positives. Each entry matches one exact value, so a real secret
+# on the same line is still reported.
+[[allowlists]]
+description = "Form field names, not credentials"
+targetRules = ["generic-api-key"]
+regexes = [
+  # The DINOv3 weights file picker on the ProtoRCD configure page:
+  # <FormikTapisFileWrapper name="dinov3_weights" ...>
+  '''^dinov3_weights$''',
+]
