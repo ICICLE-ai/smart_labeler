@@ -1,6 +1,7 @@
 import os
 import io
 import json
+import mimetypes
 import time
 
 import urllib.parse
@@ -45,6 +46,7 @@ import protorcd_scripts
 from pydantic import ValidationError
 from werkzeug.exceptions import HTTPException
 from protorcd import TriageError
+from local.settings import IS_LOCAL
 
 
 os.environ.setdefault("APP_CONFIG_PATH", "./config.yaml")
@@ -55,8 +57,17 @@ PATRA_BASE_NEW = os.getenv("PATRA_BASE_NEW", "https://patrabackend.pods.icicleai
 TAPIS_BASE_URL = os.getenv("TAPIS_BASE_URL", "https://icicleai.tapis.io")
 TENANT = os.getenv("TENANT", "icicleai")
 
-from iciflaskn import auth
-from iciflaskn.config import config
+if IS_LOCAL:
+    # Smart Labeler Local: one user, no Tapis. See local/__init__.py.
+    import local.security as local_security
+    import local.secret_store as local_secrets
+    from local.files.base import FileError
+    from local.files.registry import files_for
+    from local.jobs import dispatch as local_jobs
+    from local.jobs.base import JobError
+else:
+    from iciflaskn import auth
+    from iciflaskn.config import config
 
 tapis_token_scheme = SecurityScheme(type="apiKey", name="Tapis-Token", security_scheme_in=SchemeIn.HEADER)
 
@@ -65,19 +76,27 @@ app = OpenAPI(
     info=Info(title="Smart Labeler API", version="1.0.0"),
     security_schemes={"TapisToken": tapis_token_scheme},
     template_folder="templates",
+    # The Swagger/Redoc pages load their scripts from a CDN, which local mode must not reach.
+    doc_ui=not IS_LOCAL,
 )
 app.config["TEMPLATES_AUTO_RELOAD"] = True
 
-CORS(
-    app,
-    resources={r"/*": {"origins": "*"}},
-    allow_headers=["Tapis-Token", "Content-Type", "Authorization"],
-    methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-)
+if IS_LOCAL:
+    # No CORS: only the app's own pages may call it (see local/security.py).
+    local_security.install(app)
+else:
+    CORS(
+        app,
+        resources={r"/*": {"origins": "*"}},
+        allow_headers=["Tapis-Token", "Content-Type", "Authorization"],
+        methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    )
 
 
 # ── Auth helper ───────────────────────────────────────────────────────────────
 def getAuth(req):
+    if IS_LOCAL:
+        return local_security.get_auth(req)
     token = req.headers.get("Tapis-Token")
     if not token:
         abort(401, description="Missing Tapis-Token header")
@@ -321,7 +340,20 @@ def delete_annotator_config(path: ConfigPath):
 
 
 # ── Files ─────────────────────────────────────────────────────────────────────
+def _local_files(system):
+    """The local-mode file backend for `system`, or None in the hosted deployment."""
+    return files_for(system) if IS_LOCAL else None
+
+
+def _mimetype(name):
+    return mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
 def fetch_file_from_tapis(system, file_path, token):
+    backend = _local_files(system)
+    if backend:
+        name = os.path.basename(file_path.rstrip("/"))
+        return backend.read_bytes(file_path), _mimetype(name), name
     clean_path = file_path.replace("tapis://", "").lstrip("/")
     headers = {"X-Tapis-Token": token}
     url = f"{TAPIS_BASE_URL}/v3/files/content/{system}/{clean_path}"
@@ -340,11 +372,15 @@ def get_img(path: DigidSystemPath, query: ImgQuery):
         abort(400, description="Missing imgURL or filePath query parameter")
     imgURL = raw.replace("tapis://", "")
     token, user = getAuth(request)
-    headers = {"X-Tapis-Token": token}
-    url = f"{TAPIS_BASE_URL}/v3/files/content/{path.system}/{imgURL}"
-    resp = requests.get(url, headers=headers)
-    con = resp.content
-    mimetype = resp.headers.get("Content-Type", "application/octet-stream")
+    backend = _local_files(path.system)
+    if backend:
+        con, mimetype = backend.read_bytes(imgURL), _mimetype(imgURL)
+    else:
+        headers = {"X-Tapis-Token": token}
+        url = f"{TAPIS_BASE_URL}/v3/files/content/{path.system}/{imgURL}"
+        resp = requests.get(url, headers=headers)
+        con = resp.content
+        mimetype = resp.headers.get("Content-Type", "application/octet-stream")
     filename = os.path.basename(imgURL)
     if mimetype.lower() == "image/tiff" or filename.lower().endswith((".tif", ".tiff")):
         try:
@@ -372,7 +408,11 @@ def get_file(path: DigidSystemPath, query: ImgQuery):
     try:
         content, mimetype, filename = fetch_file_from_tapis(path.system, raw_path, token)
         return send_file(io.BytesIO(content), mimetype=mimetype, as_attachment=False, download_name=filename)
+    except HTTPException:
+        raise
     except Exception as e:
+        if IS_LOCAL and isinstance(e, FileError):
+            raise
         abort(500, description=str(e))
 
 
@@ -382,6 +422,9 @@ def get_file(path: DigidSystemPath, query: ImgQuery):
 def get_files(path: DigidSystemPath, query: DirQuery):
     token, user = getAuth(request)
     dirPath = query.dir.replace("tapis://", "")
+    backend = _local_files(path.system)
+    if backend:
+        return jsonify({"files": [f["path"] for f in backend.list(dirPath) if f["type"] == "file"]})
     headers = {"X-Tapis-Token": token}
     url = f"{TAPIS_BASE_URL}/v3/files/ops/{path.system}/{urllib.parse.quote(dirPath, safe='/-_')}"
     resp = requests.get(url, headers=headers)
@@ -411,6 +454,11 @@ def get_imgs(path: DigidPath):
 def get_imgs_in_dir(path: DigidSystemPath, query: ImgsInDirQuery):
     token, user = getAuth(request)
     supported = [".JPEG", ".JPG", ".PNG", ".TIF", ".TIFF"]
+    backend = _local_files(path.system)
+    if backend:
+        imgs = [f["path"] for f in backend.list(query.dir, limit=10**6)
+                if f["type"] == "file" and f["name"].upper().endswith(tuple(supported))]
+        return jsonify({"imgs": imgs[:query.n]})
     headers = {"X-Tapis-Token": token}
     url = f"{TAPIS_BASE_URL}/v3/files/ops/{path.system}/{urllib.parse.quote(query.dir, safe='/-_')}"
     offset, list_of_files, count = 0, [], 0
@@ -439,12 +487,19 @@ def get_imgs_in_dir(path: DigidSystemPath, query: ImgsInDirQuery):
 def get_dir_contents(path: DigidSystemPath, query: DirContentsQuery):
     token, user = getAuth(request)
     supported = (".JPEG", ".JPG", ".PNG", ".TIF", ".TIFF")
-    headers = {"X-Tapis-Token": token}
-    url = f"{TAPIS_BASE_URL}/v3/files/ops/{path.system}/{urllib.parse.quote(query.dir, safe='/-_')}"
-    resp = requests.get(url, headers=headers, params={"offset": 0, "limit": 1000})
-    if resp.status_code != 200:
-        return jsonify({"dirs": [], "imgs": []})
-    results = resp.json().get("result", [])
+    backend = _local_files(path.system)
+    if backend:
+        try:
+            results = backend.list(query.dir)
+        except FileError:
+            return jsonify({"dirs": [], "imgs": []})
+    else:
+        headers = {"X-Tapis-Token": token}
+        url = f"{TAPIS_BASE_URL}/v3/files/ops/{path.system}/{urllib.parse.quote(query.dir, safe='/-_')}"
+        resp = requests.get(url, headers=headers, params={"offset": 0, "limit": 1000})
+        if resp.status_code != 200:
+            return jsonify({"dirs": [], "imgs": []})
+        results = resp.json().get("result", [])
     clean_dir = query.dir.strip("/")
     dirs, imgs = [], []
     for item in results:
@@ -461,17 +516,24 @@ def get_dir_contents(path: DigidSystemPath, query: DirContentsQuery):
 def get_imgs_batch(path: DigidSystemPath, body: BatchImgRequest):
     from concurrent.futures import ThreadPoolExecutor
     token, user = getAuth(request)
+    backend = _local_files(path.system)
 
     def fetch_and_encode(file_path):
         clean = file_path.replace("tapis://", "").lstrip("/")
         headers = {"X-Tapis-Token": token}
         url = f"{TAPIS_BASE_URL}/v3/files/content/{path.system}/{clean}"
         try:
-            r = requests.get(url, headers=headers, timeout=30)
-            if r.status_code != 200:
-                return {"path": file_path, "error": f"HTTP {r.status_code}"}
-            con = r.content
-            mimetype = r.headers.get("Content-Type", "application/octet-stream")
+            if backend:
+                try:
+                    con, mimetype = backend.read_bytes(clean), _mimetype(clean)
+                except FileError as e:
+                    return {"path": file_path, "error": f"HTTP {e.status}"}
+            else:
+                r = requests.get(url, headers=headers, timeout=30)
+                if r.status_code != 200:
+                    return {"path": file_path, "error": f"HTTP {r.status_code}"}
+                con = r.content
+                mimetype = r.headers.get("Content-Type", "application/octet-stream")
             filename = os.path.basename(clean)
             if mimetype.lower() == "image/tiff" or filename.lower().endswith((".tif", ".tiff")):
                 try:
@@ -500,6 +562,10 @@ def save_file(path: SystemPath, query: SaveFileQuery):
     file = request.get_data(as_text=True)
     if not file:
         abort(400, description="No file content in the request")
+    backend = _local_files(path.system)
+    if backend:
+        backend.write_bytes(query.path, file.encode())
+        return jsonify({"message": "File saved successfully"})
     url = f"{TAPIS_BASE_URL}/v3/files/ops/{path.system}/{urllib.parse.quote(query.path, safe='/-_')}"
     file_stream = io.BytesIO(file.encode())
     files = [("file", (f"ann-{time.time()}.json", file_stream, "application/json"))]
@@ -808,7 +874,7 @@ def _get_tapis_job_status(job_id, tapis_token):
               responses={"200": JobStatusOut})
 def get_job_status(path: JobIdPath):
     token, user = getAuth(request)
-    result = _get_tapis_job_status(path.job_id, token)
+    result = local_jobs.status(path.job_id) if IS_LOCAL else _get_tapis_job_status(path.job_id, token)
     if result is None:
         abort(404, description=f"Job not found: {path.job_id}")
     return jsonify(result)
@@ -818,6 +884,12 @@ def get_job_status(path: JobIdPath):
               summary="Download tapisjob.out log for a job")
 def download_job_logs(path: JobIdPath):
     token, user = getAuth(request)
+    if IS_LOCAL:
+        tail = request.args.get("tail", type=int)
+        text = local_jobs.logs(path.job_id, tail=tail)
+        if text is None:
+            abort(404, description=f"No log yet for job {path.job_id}")
+        return Response(text, mimetype="text/plain")
     status = _get_tapis_job_status(path.job_id, token)
     if not status:
         abort(500, description=f"Failed to get job status for {path.job_id}")
@@ -837,6 +909,12 @@ def download_job_logs(path: JobIdPath):
               responses={"200": MessageOut})
 def cancelCurrentJob(path: PipeJobPath):
     token, user = getAuth(request)
+    if IS_LOCAL:
+        try:
+            job = local_jobs.cancel(path.jobId)
+        except JobError as e:
+            abort(e.status, description=e.message)
+        return jsonify({"message": "Job cancellation successful.", "status": job["status"]})
     resp = requests.post(
         url=f"{TAPIS_BASE_URL}/v3/jobs/{path.jobId}/cancel",
         headers={"X-Tapis-Token": token},
@@ -894,6 +972,12 @@ def patra_download_mc(mc_id, token, new=False):
                 summary="Store a secret in the Tapis vault")
 def create_vault_secret(path: SecretNamePath, body: VaultSecretWrite):
     token, user = getAuth(request)
+    if IS_LOCAL:
+        value = body.data.get("HF_TOKEN") if isinstance(body.data, dict) else None
+        if not value:
+            abort(400, description="Expected {\"data\": {\"HF_TOKEN\": ...}}")
+        local_secrets.set(path.secret_name, value)
+        return jsonify({"status": "success", "message": "Saved on this computer.", "result": None})
     url = f"{TAPIS_BASE_URL}/v3/security/vault/secret/user/{path.secret_name}"
     payload = {"tenant": TENANT, "user": user, "data": body.data}
     try:
@@ -922,6 +1006,9 @@ def read_vault_secret_route(path: SecretNamePath):
                   responses={"200": MessageOut})
 def destroy_vault_secret(path: SecretNamePath):
     token, user = getAuth(request)
+    if IS_LOCAL:
+        local_secrets.delete(path.secret_name)
+        return jsonify({"message": "Secret deleted."})
     url = f"{TAPIS_BASE_URL}/v3/security/vault/secret/destroy/user/{path.secret_name}"
     payload = {"tenant": TENANT, "user": user, "versions": []}
     try:
@@ -932,6 +1019,11 @@ def destroy_vault_secret(path: SecretNamePath):
 
 
 def read_vault_secret(secret_name, user, token, mask=True):
+    if IS_LOCAL:
+        secret = local_secrets.get(secret_name)
+        if mask and secret and len(secret) > 3:
+            return secret[:3] + "*****************"
+        return secret
     url = f"{TAPIS_BASE_URL}/v3/security/vault/secret/user/{secret_name}?tenant={TENANT}&user={user}"
     try:
         resp = requests.get(url, headers={"X-Tapis-Token": token})
@@ -983,6 +1075,7 @@ def _protorcd_view(pipe_id):
         "scripts": latest_protorcd_scripts(pipe_id),
         "script_defaults": {"account": get_slurmaccount(pipe_id) or "", "images": protorcd_scripts.DEFAULT_IMAGES},
         "triage_service_configured": protorcd.configured(),
+        "mode": "local" if IS_LOCAL else "hosted",
         "proposals_file": PROTORCD_PROPOSALS_FILE,
     }
 
@@ -1007,7 +1100,15 @@ def protorcd_get(path: PipeIdPath):
 def protorcd_detect_job(path: PipeIdPath, body: ProtoRCDDetectJobRequest):
     token, user = getAuth(request)
     _own_pipeline(path.pipeId, user)
-    _check_prompts(body, tapis=True)
+    _check_prompts(body, tapis=not IS_LOCAL)
+    if IS_LOCAL:
+        config = body.model_dump()
+        return job_submission_response(
+            record_protorcd_job(local_jobs.submit("detect", path.pipeId, config), "ProtoRCD detect",
+                                lambda sid: update_protorcd(path.pipeId, {"detect_config": config,
+                                                                          "detect_job_id": sid})),
+            "The ProtoRCD proposal job",
+        )
     return job_submission_response(
         ProtoRCDDetect.run(path.pipeId, token, body.model_dump(), _hf_secret(user, token)),
         "The ProtoRCD proposal job",
@@ -1020,6 +1121,17 @@ def protorcd_embed_job(path: PipeIdPath, body: ProtoRCDEmbedJobRequest):
     token, user = getAuth(request)
     _own_pipeline(path.pipeId, user)
     _check_models(body)
+    if IS_LOCAL:
+        config = body.model_dump()
+
+        def record(sid):
+            add_protorcd_embed_job(path.pipeId, sid, config)
+            update_protorcd(path.pipeId, {"triage_dataset_id": "", "triage_dataset_key": ""})
+
+        return job_submission_response(
+            record_protorcd_job(local_jobs.submit("embed", path.pipeId, config), "ProtoRCD embed", record),
+            "The ProtoRCD embedding job",
+        )
     return job_submission_response(
         ProtoRCDEmbed.run(path.pipeId, token, body.model_dump(), _hf_secret(user, token)),
         "The ProtoRCD embedding job",
@@ -1060,7 +1172,8 @@ def protorcd_create_script(path: PipeIdPath, body: ProtoRCDScriptRequest):
         _check_models(config)
     config = config.model_dump()
     cluster = body.cluster.model_dump()
-    root = protorcd_scripts.system_root(config["system"], token, TAPIS_BASE_URL)
+    # Local mode's paths are absolute on the machine they name; only Tapis systems have a root.
+    root = "" if IS_LOCAL else protorcd_scripts.system_root(config["system"], token, TAPIS_BASE_URL)
     script_id = secrets.token_urlsafe(24)
     rendered = {mode: protorcd_scripts.render(body.stage, config, cluster, root=root, pipeline_id=path.pipeId,
                                               mode=mode, script_id=script_id)
@@ -1097,7 +1210,7 @@ def _triage_inputs(rec, token):
         return protorcd.files_inputs(rec["triage_files"]), None
     statuses = {}
     for job in rec["embed_jobs"]:
-        status = _get_tapis_job_status(job["job_id"], token)
+        status = local_jobs.status(job["job_id"]) if IS_LOCAL else _get_tapis_job_status(job["job_id"], token)
         statuses[job["job_id"]] = status.get("status") if status else None
     return protorcd.select_inputs(rec["embed_jobs"], statuses)
 
@@ -1280,16 +1393,50 @@ def protorcd_review(path: PipeIdPath, body: ProtoRCDReviewRequest):
 
 
 # ── Register blueprints ───────────────────────────────────────────────────────
-app.register_api(auth_blp)
+if not IS_LOCAL:
+    # Tapis login, the legacy Tapis-only detection pipeline and PATRA have no
+    # local counterpart; local mode is the ProtoRCD pipeline.
+    app.register_api(auth_blp)
+    app.register_api(od_blp)
+    app.register_api(patra_blp)
 app.register_api(pipes_blp)
 app.register_api(annot_blp)
 app.register_api(files_blp)
-app.register_api(od_blp)
 app.register_api(jobs_blp)
 app.register_api(admin_blp)
-app.register_api(patra_blp)
 app.register_api(vault_blp)
 app.register_api(protorcd_blp)
+
+if IS_LOCAL:
+    from local.files.tapis_emulation import bp as _tapis_files_bp
+    from local.settings_api import bp as _local_settings_bp
+    from local.ssh.api import bp as _local_ssh_bp
+    from local.ssh.pool import SSHError
+
+    app.register_blueprint(_tapis_files_bp)
+    app.register_blueprint(_local_settings_bp)
+    app.register_blueprint(_local_ssh_bp)
+
+    @app.errorhandler(SSHError)
+    def _ssh_error(e):
+        return jsonify({"status": "error", "description": e.message, "detail": e.message,
+                        "message": e.message, **e.details}), e.status
+
+    @app.errorhandler(FileError)
+    def _file_error(e):
+        return jsonify({"status": "error", "description": e.message, "detail": e.message,
+                        "message": e.message}), e.status
+
+    @app.errorhandler(JobError)
+    def _job_error(e):
+        return jsonify({"status": "error", "description": e.message, "detail": e.message,
+                        "message": e.message}), e.status
+
+    @app.errorhandler(HTTPException)
+    def _http_error(e):
+        # JSON everywhere, so the UI can show why a request was refused.
+        return jsonify({"status": "error", "description": e.description, "detail": e.description,
+                        "message": e.description}), e.code
 
 
 if __name__ == "__main__":
@@ -1300,7 +1447,11 @@ if __name__ == "__main__":
     parser.add_argument("--interactive", type=int, default=0)
     args = parser.parse_args()
 
-    if args.interactive:
+    if IS_LOCAL:
+        # Never reachable from other machines: there is no login (see local/security.py).
+        # `smart-labeler serve` is the normal way to run local mode.
+        app.run(threaded=True, port=args.port, host="127.0.0.1")
+    elif args.interactive:
         app.run(host=args.host, port=args.port, threaded=False)
     else:
         app.run(threaded=True, port=11112, host="0.0.0.0")

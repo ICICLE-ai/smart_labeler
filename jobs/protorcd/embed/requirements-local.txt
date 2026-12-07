@@ -1,0 +1,9 @@
+# The embed stage's packages for Smart Labeler Local (`smart-labeler setup-jobs`),
+# matching embed.def. torch/torchvision are installed first, from the index that
+# fits the machine; DINOv3's code is cloned next to the environment.
+numpy
+Pillow
+tqdm
+pycocotools
+pybioclip
+open-clip-torch

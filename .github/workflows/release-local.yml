@@ -1,0 +1,165 @@
+name: Release Smart Labeler Local
+
+# Builds the `smart-labeler` wheel (server, job code and the single-page browser
+# app in one file), checks that it installs and starts on Linux, macOS and Windows,
+# and, for a `local-v*` tag, attaches it to a GitHub Release that users install
+# from (docs/LOCAL.md). Run it by hand to get the wheel as a workflow artifact
+# without releasing anything.
+#
+# Tags are local-vX.Y.Z so they never clash with the hosted app's vX.Y.Z releases;
+# X.Y.Z must match __version__ in smart_labeler/__init__.py.
+
+on:
+  push:
+    tags: ["local-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "20"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  build:
+    name: Build wheel
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' smart_labeler/__init__.py)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "local-v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match __version__ $version"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Build the browser app (single-page, no Remix server)
+        working-directory: client
+        run: npm ci && SL_TARGET=local npm run build
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Build wheel
+        # hatch_build.py fails the build if the single-page app is missing.
+        run: |
+          python -m pip install --disable-pip-version-check build
+          python -m build --wheel
+          cd dist && sha256sum *.whl > SHA256SUMS
+
+      - name: Check wheel contents
+        run: |
+          python - dist/*.whl <<'EOF'
+          import sys, zipfile
+          names = set(zipfile.ZipFile(sys.argv[1]).namelist())
+          need = ["smart_labeler/_app/web/index.html",
+                  "smart_labeler/_app/server/flask_server.py",
+                  "smart_labeler/_app/jobs/protorcd/detect/run_detect.py",
+                  "smart_labeler/_app/jobs/protorcd/embed/run_embed.py",
+                  "smart_labeler/_app/jobs/protorcd/triage/triage_service/app.py"]
+          missing = [n for n in need if n not in names]
+          stray = [n for n in names if "/tests/" in n or n.endswith(("config.yaml", ".env"))]
+          if missing or stray:
+              sys.exit(f"missing: {missing}\nshould not ship: {stray}")
+          print(f"{len(names)} files, all expected ones present")
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smart-labeler-wheel
+          path: dist/
+          if-no-files-found: error
+
+  smoke:
+    name: Install and start (${{ matrix.os }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+    steps:
+      # Only the smoke script is taken from the checkout; the app comes from the wheel.
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: smart_labeler/smoke.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: smart-labeler-wheel
+          path: dist
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install as users do
+        run: |
+          uv tool install --python "$PYTHON_VERSION" "smart-labeler[triage] @ ./$(ls dist/*.whl)"
+          uv tool dir --bin >> "$GITHUB_PATH"
+
+      - name: Start the app and load it
+        run: |
+          smart-labeler --data-dir "$RUNNER_TEMP/sl-doctor" doctor
+          uv run --no-project --python "$PYTHON_VERSION" python -I smart_labeler/smoke.py
+
+  release:
+    name: Publish GitHub Release
+    if: github.ref_type == 'tag'
+    needs: [build, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: smart-labeler-wheel
+          path: dist
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          wheel=$(cd dist && ls *.whl)
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$wheel"
+          cat > notes.md <<EOF
+          Smart Labeler Local $VERSION: the ProtoRCD pipeline on your own computer, with optional HPC jobs over SSH. Nothing is sent to the online Smart Labeler.
+
+          ### Install (macOS, Linux, Windows)
+
+          1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/), which also provides Python:
+             - macOS / Linux: \`curl -LsSf https://astral.sh/uv/install.sh | sh\`
+             - Windows (PowerShell): \`powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"\`
+          2. Install Smart Labeler (open a new terminal first):
+             \`\`\`
+             uv tool install --python 3.12 "smart-labeler[triage] @ $url"
+             \`\`\`
+          3. Run it: \`smart-labeler\`
+
+          To run jobs on this computer, run \`smart-labeler setup-jobs\` and \`smart-labeler download-models\` once. See [docs/LOCAL.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/LOCAL.md).
+
+          To upgrade, run the install command of the newer release with \`--force\`. To remove: \`uv tool uninstall smart-labeler\`.
+          EOF
+          # Not "latest": that stays the hosted app's release.
+          gh release create "$GITHUB_REF_NAME" dist/*.whl dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "Smart Labeler Local $VERSION" \
+            --notes-file notes.md --latest=false --prerelease

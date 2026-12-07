@@ -38,7 +38,7 @@ export function HeroImageBackground() {
               Get started
             </Button>
           </Link>
-          <div>
+          {demoVideoUrl && <div>
             <Button
               component="a"
               href={demoVideoUrl}
@@ -49,7 +49,7 @@ export function HeroImageBackground() {
             >
               Live demo
             </Button>
-          </div>
+          </div>}
           
         </Group>
       </div>

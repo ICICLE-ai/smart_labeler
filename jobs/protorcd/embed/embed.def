@@ -15,6 +15,7 @@ From: python:3.12-bookworm
     __init__.py /app/protorcd/embed/__init__.py
     bioclip.py /app/protorcd/embed/bioclip.py
     crops.py /app/protorcd/embed/crops.py
+    devices.py /app/protorcd/embed/devices.py
     dinov3.py /app/protorcd/embed/dinov3.py
     insid3_debias.py /app/protorcd/embed/insid3_debias.py
     masks.py /app/protorcd/embed/masks.py

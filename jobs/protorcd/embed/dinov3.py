@@ -1,4 +1,5 @@
-# Copied unchanged from ProtoRCD protorcd_pipeline/features/dinov3.py @ accd349 (BSD-3-Clause, see jobs/protorcd/LICENSE).
+# Copied from ProtoRCD protorcd_pipeline/features/dinov3.py @ accd349 (BSD-3-Clause, see jobs/protorcd/LICENSE),
+# with one change: the device goes through devices.usable_device, which keeps Apple MPS.
 """DINOv3 crop-level proposal feature extraction."""
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import torch.nn.functional as F
 from PIL import Image
 from torchvision import transforms
 
+from .devices import usable_device
 from .insid3_debias import build_positional_basis, debias_feature_map
 
 _HUB_NAMES = {
@@ -43,7 +45,7 @@ class DINOv3PatchEmbedder:
             raise ValueError(f"Unsupported DINOv3 model_size: {model_size}")
         self.model_size = model_size
         self.image_size = int(image_size)
-        self.device = device if torch.cuda.is_available() or device == "cpu" else "cpu"
+        self.device = usable_device(device)
         self.normalize = bool(normalize)
         self.debiased = bool(debiased)
         self.svd_components = int(svd_components)

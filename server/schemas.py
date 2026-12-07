@@ -395,10 +395,27 @@ class _HPCResources(BaseModel):
     max_minutes: int = Field(210, ge=1)
 
 
+class ProtoRCDExecution(BaseModel):
+    """How a Smart Labeler Local job runs on an SSH profile (ignored for Tapis and local runs)."""
+    mode: str = Field("batch", pattern=r"^(batch|interactive)$",
+                      description="batch: sbatch; interactive: srun --pty in a session kept open by the app")
+    # Filled in from the SSH profile's cluster settings when not given.
+    cluster: Optional[dict] = None
+
+    model_config = ConfigDict(extra="ignore")
+
+
+class _RunTarget(BaseModel):
+    """Where a job runs. Empty for the hosted Tapis deployment; in Smart Labeler Local,
+    "local" (this computer) or an SSH profile's system id (ssh-...)."""
+    run_on: str = Field("", pattern=r"^(|local|ssh-[a-z0-9]{4,32})$")
+    execution: ProtoRCDExecution = Field(default_factory=ProtoRCDExecution)
+
+
 _LOG_LEVEL = r"^(DEBUG|INFO|WARNING|ERROR)$"
 
 
-class ProtoRCDDetectJobRequest(_HPCResources):
+class ProtoRCDDetectJobRequest(_HPCResources, _RunTarget):
     """Every option of jobs/protorcd/detect/run_detect.py (paths are on `system`)."""
     name: str = "ProtoRCD proposals"
     system: str
@@ -421,6 +438,8 @@ class ProtoRCDDetectJobRequest(_HPCResources):
     area_ratio_thresh: float = Field(0.6, ge=0, le=1, description="SAHI merge: ...when it is at most this fraction of the other's area")
     return_masks: bool = False
     compile_model: bool = False
+    # Only local runs pass it; the published container images pick the GPU themselves.
+    device: str = Field("auto", pattern=r"^(auto|cuda|mps|cpu)$")
     config_path: str = Field("", description="Optional ProtoRCD SAM3 YAML config on `system`; the options above override it")
     overwrite: bool = Field(False, description="Ignore an existing checkpoint and start over")
     keep_partial: bool = Field(False, description="Keep the checkpoint file after the COCO file is written")
@@ -435,7 +454,7 @@ class ProtoRCDDetectJobRequest(_HPCResources):
         return [p.strip() for p in items if isinstance(p, str) and p.strip()]
 
 
-class ProtoRCDEmbedJobRequest(_HPCResources):
+class ProtoRCDEmbedJobRequest(_HPCResources, _RunTarget):
     """Every option of jobs/protorcd/embed/run_embed.py (paths are on `system`)."""
     name: str = "ProtoRCD embeddings"
     system: str
@@ -445,7 +464,8 @@ class ProtoRCDEmbedJobRequest(_HPCResources):
     models: List[str] = Field(default_factory=lambda: ["dinov3", "bioclip"])
     region: str = Field("box", pattern=r"^(box|mask)$")
     batch_size: int = Field(16, ge=1, le=512)
-    device: str = Field("cuda", pattern=r"^(cuda|cpu)$")
+    # auto and mps are for Smart Labeler Local; on a cluster they mean cuda.
+    device: str = Field("cuda", pattern=r"^(auto|cuda|mps|cpu)$")
     dtype: str = Field("float32", pattern=r"^(float32|float16)$")
     dinov3_model_size: str = Field("hugeplus", pattern=r"^(small|base|large|hugeplus)$")
     dinov3_image_size: int = Field(1024, ge=64)

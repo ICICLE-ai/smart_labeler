@@ -1,4 +1,5 @@
-# Copied unchanged from ProtoRCD protorcd_pipeline/features/bioclip.py @ accd349 (BSD-3-Clause, see jobs/protorcd/LICENSE).
+# Copied from ProtoRCD protorcd_pipeline/features/bioclip.py @ accd349 (BSD-3-Clause, see jobs/protorcd/LICENSE),
+# with one change: the device goes through devices.usable_device, which keeps Apple MPS.
 """BioCLIP proposal embedding extraction."""
 
 from __future__ import annotations
@@ -7,6 +8,8 @@ import numpy as np
 import torch
 from PIL import Image
 
+from .devices import usable_device
+
 
 class BioCLIPEmbedder:
     model_id = "bioclip"
@@ -14,7 +17,7 @@ class BioCLIPEmbedder:
     def __init__(self, device: str = "cuda", normalize: bool = True) -> None:
         from bioclip.predict import BaseClassifier
 
-        self.device = device if torch.cuda.is_available() or device == "cpu" else "cpu"
+        self.device = usable_device(device)
         self.normalize = normalize
         self.classifier = BaseClassifier(device=self.device)
         self.classifier.model.eval()

@@ -19,6 +19,24 @@ export interface RuntimeEnv {
   annotatorType: string | null;   // "DETECTION" | "SEGMENTATION" | null (show all)
   docUrl: string;        // Help Doc
   demoVideoUrl: string;  // Live demo video
+  /**
+   * "local" in Smart Labeler Local (server/local): one user on their own computer,
+   * files and jobs there or on SSH clusters, no Tapis. Absent in the hosted build.
+   */
+  mode?: "local" | "hosted";
+  /** System pre-selected in file pickers and job forms ("local" in local mode). */
+  defaultSystem?: string;
+  /** How often job statuses are polled. */
+  jobPollMs?: number;
+  /** Optional parts of the app; all on unless set to false. */
+  features?: {
+    sam3?: boolean;
+    patra?: boolean;
+    help?: boolean;
+    videoSeg?: boolean;
+    upload?: boolean;
+    legacyPipelines?: boolean;
+  };
 }
 
 const AppConfigContext = createContext<RuntimeEnv | null>(null);

@@ -57,11 +57,19 @@ import {
 } from "~/components/ProtoRCD/api";
 import { DetectOptions, EmbedOptions } from "~/components/ProtoRCD/JobOptions";
 import { JobStatusLine } from "~/components/ProtoRCD/JobStatusLine";
+import { RunTargetFields, runsOnCluster } from "~/components/ProtoRCD/RunTarget";
 import { ScriptRunPanel } from "~/components/ProtoRCD/ScriptRunPanel";
 import { accordionClasses, FieldSection, StageCard } from "~/components/ProtoRCD/StageCard";
 import { useJobStatus } from "~/components/ProtoRCD/useJobStatus";
 import { verifyJobPaths } from "~/utils/tapisAccess";
-import { allowed_systems, DEFAULT_SYSTEM, describeJobFailure, fetchAndReturnData, SubmitJob } from "~/utils/utils";
+import {
+   allowed_systems,
+   DEFAULT_SYSTEM,
+   describeJobFailure,
+   fetchAndReturnData,
+   isLocalMode,
+   SubmitJob,
+} from "~/utils/utils";
 
 type Form<T> = FormikProps<T>;
 
@@ -113,6 +121,12 @@ function AdvancedSettings({ children }: { children: ReactNode }) {
 
 const join = (dir: string, name: string) => `${dir.replace(/\/+$/, "")}/${name}`;
 
+// In Smart Labeler Local the "system" is this computer or an SSH profile, not a Tapis system.
+const systemLabel = () => (isLocalMode() ? "Data location" : "HPC system");
+
+/** Cluster resources matter for Tapis jobs and for local mode's cluster runs, not for this computer. */
+const showsHpcResources = (v: { run_on?: string }) => !isLocalMode() || runsOnCluster(v);
+
 // Triage needs one of each; the two DINOv3 variants are alternatives.
 const REQUIRED_MODELS: EmbedModel[][] = [["dinov3", "dinov3_debiased"], ["bioclip"]];
 
@@ -144,16 +158,18 @@ function useRunMode(stage: Stage, fallback: RunMode): [RunMode, (m: RunMode) => 
 }
 
 function RunModeSwitch({ mode, onChange }: { mode: RunMode; onChange: (m: RunMode) => void }) {
+   const submitLabel = isLocalMode() ? "Run from Smart Labeler" : "Submit with Tapis";
    return (
       <SegmentedControl size="xs" value={mode} onChange={(v) => onChange(v as RunMode)} aria-label="How to run this step"
-         data={[{ value: "tapis", label: "Submit with Tapis" }, { value: "script", label: "Run it yourself" }]} />
+         data={[{ value: "tapis", label: submitLabel }, { value: "script", label: "Run it yourself" }]} />
    );
 }
 
 /** One submitted embedding job: its models, output and live Tapis status. */
-function EmbedJobRow({ job, token, onStatus }: {
+function EmbedJobRow({ job, token, pipeId, onStatus }: {
    job: EmbedJob;
    token: string;
+   pipeId: string;
    onStatus: (jobId: string, status: string | null) => void;
 }) {
    const status = useJobStatus(job.job_id, token);
@@ -169,7 +185,7 @@ function EmbedJobRow({ job, token, onStatus }: {
                <Text size="xs" c="dimmed" truncate title={job.config.outputDir}>→ {job.config.outputDir}</Text>
             </Stack>
             <JobStatusLine jobId={job.job_id} status={status.status} message={status.message}
-               loading={status.loading} onRefresh={status.refresh} token={token} />
+               loading={status.loading} onRefresh={status.refresh} token={token} pipeId={pipeId} />
          </Group>
       </Paper>
    );
@@ -248,7 +264,7 @@ function ExistingFilesCard({ record, pipeId, token, isDemo, onSaved }: {
                               jobs. Both .npz files must be embeddings of this proposals file; that is checked when the
                               session starts.
                            </Text>
-                           <Select label="HPC system" data={allowed_systems} value={form.values.system}
+                           <Select label={systemLabel()} data={allowed_systems} value={form.values.system}
                               onChange={(v) => form.setFieldValue("system", v ?? DEFAULT_SYSTEM)} allowDeselect={false} />
                            <SimpleGrid cols={{ base: 1, md: 2 }}>
                               <FormikTapisFileWrapper name="imageDir" label="Image directory" required
@@ -349,6 +365,8 @@ export default function ConfigureProtoRCD() {
       const models = missing.length ? missing : latestEmbed?.models ?? EMBED_DEFAULTS.models;
       return {
          ...EMBED_DEFAULTS,
+         // On the user's own computer the GPU may be Apple's, or absent.
+         ...(isLocalMode() ? { device: "auto" as const } : {}),
          system: detected?.system ?? DEFAULT_SYSTEM,
          imageDir: detected?.imageDir ?? "",
          cocoPath: detected?.outputDir ? join(detected.outputDir, proposalsFile) : "",
@@ -414,7 +432,7 @@ export default function ConfigureProtoRCD() {
          <Stack gap={6}>
             <Title order={2}>Configure ProtoRCD jobs</Title>
             <Text c="dimmed" size="sm" maw={900}>
-               HPC jobs prepare the triage. The proposal job finds candidate objects with SAM3 and writes a COCO file;
+               {isLocalMode() ? "Jobs on this computer or on your HPC cluster" : "HPC jobs"} prepare the triage. The proposal job finds candidate objects with SAM3 and writes a COCO file;
                embedding jobs then describe every proposal with DINOv3 (is it background?) and BioCLIP (which species?).
                Run both models in one job, or one job per model to run them in parallel. When DINOv3 and BioCLIP
                embeddings of the same proposals have finished, continue to the human-in-the-loop step. Already have
@@ -447,7 +465,8 @@ export default function ConfigureProtoRCD() {
                               <Group justify="space-between" wrap="nowrap" gap="sm">
                                  <Text size="xs" fw={600} c="dimmed">Latest job</Text>
                                  <JobStatusLine jobId={record?.detect_job_id ?? null} status={detectJob.status}
-                                    message={detectJob.message} loading={detectJob.loading} onRefresh={detectJob.refresh} token={token} />
+                                    message={detectJob.message} loading={detectJob.loading} onRefresh={detectJob.refresh}
+                                    token={token} pipeId={pipeId} />
                               </Group>
                            )}
                            footer={detectMode === "tapis" && (
@@ -463,9 +482,10 @@ export default function ConfigureProtoRCD() {
                                  <SimpleGrid cols={{ base: 1, sm: 2 }}>
                                     <TextInput label="Job name" value={form.values.name}
                                        onChange={(e) => form.setFieldValue("name", e.currentTarget.value)} />
-                                    <Select label="HPC system" data={allowed_systems} value={form.values.system}
+                                    <Select label={systemLabel()} data={allowed_systems} value={form.values.system}
                                        onChange={(v) => form.setFieldValue("system", v ?? DEFAULT_SYSTEM)} allowDeselect={false} />
                                  </SimpleGrid>
+                                 {isLocalMode() && detectMode === "tapis" && <RunTargetFields form={form} />}
                               </FieldSection>
 
                               <FieldSection label="Data">
@@ -480,7 +500,7 @@ export default function ConfigureProtoRCD() {
                               <FieldSection label="Detection">
                                  <SimpleGrid cols={{ base: 1, sm: 2 }}>
                                     <TagsInput label="Text prompts" value={prompts(form.values.text_prompt)}
-                                       description={detectMode === "tapis"
+                                       description={detectMode === "tapis" && !isLocalMode()
                                           ? "One word each; `visual` finds any object"
                                           : "`visual` finds any object; Enter after each"}
                                        error={prompts(form.values.text_prompt).length ? undefined : "Add at least one prompt"}
@@ -514,7 +534,7 @@ export default function ConfigureProtoRCD() {
 
                               <AdvancedSettings>
                                  <DetectOptions form={form} />
-                                 <HPCFields form={form} />
+                                 {showsHpcResources(form.values) && <HPCFields form={form} />}
                               </AdvancedSettings>
 
                               {detectMode === "script" && (
@@ -564,7 +584,8 @@ export default function ConfigureProtoRCD() {
                                        Submitted jobs ({embedJobs.length})
                                     </Text>
                                     {[...embedJobs].reverse().map((job) => (
-                                       <EmbedJobRow key={job.job_id} job={job} token={token} onStatus={onEmbedStatus} />
+                                       <EmbedJobRow key={job.job_id} job={job} token={token} pipeId={pipeId}
+                                          onStatus={onEmbedStatus} />
                                     ))}
                                  </Stack>
                               )}
@@ -580,7 +601,9 @@ export default function ConfigureProtoRCD() {
                                  {embedMode === "tapis" && record?.detect_job_id && !detectJob.finished && (
                                     <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />}>
                                        The proposal job is {detectJob.status?.toLowerCase() ?? "not finished"}. Embedding jobs read its
-                                       {" "}{proposalsFile}, so submit them once the proposal job has finished.
+                                       {" "}{proposalsFile}, so {isLocalMode()
+                                          ? "a job on this computer submitted now waits for it to finish; submit cluster jobs once it has."
+                                          : "submit them once the proposal job has finished."}
                                     </Alert>
                                  )}
 
@@ -596,9 +619,10 @@ export default function ConfigureProtoRCD() {
                                     <SimpleGrid cols={{ base: 1, sm: 2 }}>
                                        <TextInput label="Job name" value={form.values.name}
                                           onChange={(e) => form.setFieldValue("name", e.currentTarget.value)} />
-                                       <Select label="HPC system" data={allowed_systems} value={form.values.system}
+                                       <Select label={systemLabel()} data={allowed_systems} value={form.values.system}
                                           onChange={(v) => form.setFieldValue("system", v ?? DEFAULT_SYSTEM)} allowDeselect={false} />
                                     </SimpleGrid>
+                                    {isLocalMode() && embedMode === "tapis" && <RunTargetFields form={form} />}
                                  </FieldSection>
 
                                  <FieldSection label="Data">
@@ -658,14 +682,16 @@ export default function ConfigureProtoRCD() {
                                     </SimpleGrid>
                                     {usesDino && (
                                        <FormikTapisFileWrapper name="dinov3_weights" label="DINOv3 weights"
-                                          description="Checkpoint (.pth) on the HPC system, matching the DINOv3 size. The weights are gated, so they are not in the container."
+                                          description={isLocalMode()
+                                             ? "Checkpoint (.pth) matching the DINOv3 size, at the data location. Jobs on this computer may leave it empty to use the one set in Settings."
+                                             : "Checkpoint (.pth) on the HPC system, matching the DINOv3 size. The weights are gated, so they are not in the container."}
                                           systemId={form.values.system} files dirs={false} />
                                     )}
                                  </FieldSection>
 
                                  <AdvancedSettings>
                                     <EmbedOptions form={form} />
-                                    <HPCFields form={form} />
+                                    {showsHpcResources(form.values) && <HPCFields form={form} />}
                                  </AdvancedSettings>
 
                                  {embedMode === "script" && (

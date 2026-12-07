@@ -1,0 +1,90 @@
+# Smart Labeler Local: the `smart-labeler` command (smart_labeler/cli.py) with the
+# Flask server, the ProtoRCD job code and the built browser app inside the wheel.
+# Build the browser app first:  cd client && npm ci && SL_TARGET=local npm run build
+# then:  pip install .   (or python -m build)
+# See docs/LOCAL.md. The hosted Tapis deployment does not use this file.
+
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "smart-labeler"
+dynamic = ["version"]
+description = "Smart Labeler Local: ProtoRCD labelling on your own computer, with optional HPC jobs over SSH"
+readme = "docs/LOCAL.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+# Keep in step with server/requirements-local.txt.
+dependencies = [
+    "flask>=3.0,<4",
+    "flask-cors>=4",
+    "flask-openapi3>=4,<5",
+    "pydantic>=2.6,<3",
+    "numpy>=1.24",
+    "opencv-python-headless>=4.8",
+    "pillow>=10",
+    "requests>=2.31",
+    "waitress>=3",
+    "platformdirs>=4",
+    "psutil>=5.9",
+    "paramiko>=3.4",
+    "keyring>=24",
+]
+
+[project.optional-dependencies]
+# The human-in-the-loop triage service, run inside the app.
+triage = [
+    "fastapi>=0.110,<1",
+    "uvicorn[standard]>=0.29,<1",
+    "scikit-learn>=1.2,<2",
+    "python-multipart>=0.0.9",
+]
+test = ["pytest>=8"]
+
+[project.scripts]
+smart-labeler = "smart_labeler.cli:main"
+
+[tool.hatch.version]
+path = "smart_labeler/__init__.py"
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+# hatch_build.py: refuses to build without the local browser app.
+
+[tool.hatch.build.targets.wheel]
+# The built browser app is git-ignored, so VCS ignores are not used; `exclude` decides.
+ignore-vcs = true
+only-include = [
+    "smart_labeler",
+    "server",
+    "jobs/protorcd/LICENSE",
+    "jobs/protorcd/detect",
+    "jobs/protorcd/embed",
+    "jobs/protorcd/triage/triage_service",
+    "jobs/protorcd/triage/serving",
+    "jobs/protorcd/triage/protorcd_pipeline",
+    "client/build/client",
+]
+exclude = [
+    "**/__pycache__",
+    "**/*.pyc",
+    "**/.DS_Store",
+    "**/.env",
+    # Not part of the local app: tests, and the hosted deployment's files.
+    "server/tests",
+    "server/Dockerfile",
+    "server/.dockerignore",
+    "server/config.yaml",
+    "server/.env.example",
+    "server/labeler_env.yaml",
+]
+
+# The app's pieces keep their repository layout under smart_labeler/_app, which is
+# where cli.py and server/local/paths.py look for them.
+[tool.hatch.build.targets.wheel.sources]
+"server" = "smart_labeler/_app/server"
+"jobs" = "smart_labeler/_app/jobs"
+"client/build/client" = "smart_labeler/_app/web"
+
+[tool.pytest.ini_options]
+testpaths = ["server/tests/local"]

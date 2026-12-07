@@ -31,7 +31,7 @@ import { useCookies } from "react-cookie";
 import FormikTapisFileWrapper from "~/components/FileExplorer/FormikTapisFileWrapper";
 import { IndexAppShell } from "~/components/IndexAppShell";
 import { useAppConfig } from "~/context/AppConfigContext";
-import { DeleteData, fetchAndReturnData, SubmitData, TYPE, allowed_systems, DEFAULT_SYSTEM, DETECTION_TYPES, isDetectionType } from "~/utils/utils";
+import { DeleteData, fetchAndReturnData, SubmitData, TYPE, allowed_systems, DEFAULT_SYSTEM, DETECTION_TYPES, isDetectionType, isLocalMode } from "~/utils/utils";
 
 type Pipeline = {
   pid: string;
@@ -66,6 +66,8 @@ export default function DashBoardPage() {
 
   const token = cookie["tapis-token"]?.["access_token"] ?? "";
   const activeType = (annotatorType?.toUpperCase() ?? null) as TYPE | null;
+  // Smart Labeler Local runs ProtoRCD pipelines only, with no shared Slurm allocation.
+  const local = isLocalMode();
 
   /**
    * A SEGMENTATION deployment covers image *and* video segmentation.
@@ -80,6 +82,7 @@ export default function DashBoardPage() {
     activeType === TYPE.DETECTION ? "Detection" :
     activeType === TYPE.SEGMENTATION ? "Segmentation" :
     activeType === TYPE.VIDEO_SEGMENTATION ? "Video Segmentation & Tracking" :
+    activeType === TYPE.PROTORCD ? "ProtoRCD" :
     "Annotation";
 
   const fetchPipelines = (silent = false) => {
@@ -230,7 +233,7 @@ export default function DashBoardPage() {
     try {
       const res = await SubmitData(`/pipe/create`, {
         name: createName.trim(),
-        slurmaccount: createSlurm.trim() || COMMUNITY_SLURM_ACCOUNT,
+        slurmaccount: local ? "" : createSlurm.trim() || COMMUNITY_SLURM_ACCOUNT,
         description: createDesc.trim(),
         type: createType,
       }, token);
@@ -380,7 +383,9 @@ export default function DashBoardPage() {
             • Ready to annotate your own data? Click <strong>New Pipeline</strong> to create a pipeline.
           </Text>
           <Text size="sm" c="dimmed">
-            • If your images are not yet on any cluster, use <strong>Upload Data</strong> to transfer files from your local machine to a Tapis storage system first.
+            {local
+              ? <>• Pick images anywhere in the folders Smart Labeler may use (see <strong>Settings</strong>); jobs run on this computer or on an HPC cluster you add there.</>
+              : <>• If your images are not yet on any cluster, use <strong>Upload Data</strong> to transfer files from your local machine to a Tapis storage system first.</>}
           </Text>
         </Alert>
 
@@ -402,9 +407,9 @@ export default function DashBoardPage() {
           pipelinesError === "auth" ? (
           <Alert color="orange" variant="light" mb="md" title="Your session has expired">
             <Text size="sm" mb="sm">
-              Tapis no longer accepts your sign-in, so your pipelines cannot be listed. Sign in again and they
-              will come back — nothing has been lost. Any tracking job you started is still running on the
-              server, and your annotation work is saved in this browser.
+              {local
+                ? "This browser tab is not signed in to Smart Labeler. Open the link the smart-labeler command printed in your terminal (run it again to see the link); nothing has been lost."
+                : "Tapis no longer accepts your sign-in, so your pipelines cannot be listed. Sign in again and they will come back — nothing has been lost. Any tracking job you started is still running on the server, and your annotation work is saved in this browser."}
             </Text>
             <Button size="xs" variant="light" color="orange" onClick={() => window.location.reload()}>
               Reload to sign in
@@ -694,6 +699,7 @@ export default function DashBoardPage() {
               onChange={(e) => setCreateName(e.currentTarget.value)}
               required
             />
+            {!local && <>
             <TextInput
               label="SLURM Account"
               placeholder={COMMUNITY_SLURM_ACCOUNT}
@@ -739,6 +745,7 @@ export default function DashBoardPage() {
                 </Text>
               </Alert>
             )}
+            </>}
             {isSegmentationFamily ? (
               // Asked as a medium rather than a "pipeline type": the choice the
               // user is making is images or video, and it cannot be changed
@@ -768,7 +775,7 @@ export default function DashBoardPage() {
                 required
               />
             ) : null}
-            {!isSegmentationFamily && isDetectionType(createType) && (
+            {!local && !isSegmentationFamily && isDetectionType(createType) && (
               // Two detection workflows open into different workspaces, so the
               // choice is made here and fixed for the pipeline's lifetime.
               <Radio.Group
@@ -830,12 +837,14 @@ export default function DashBoardPage() {
               onChange={(e) => setRenameName(e.currentTarget.value)}
               required
             />
-            <TextInput
-              label="SLURM Account"
-              placeholder="e.g. PAS1234"
-              value={renameSlurm}
-              onChange={(e) => setRenameSlurm(e.currentTarget.value)}
-            />
+            {!local && (
+              <TextInput
+                label="SLURM Account"
+                placeholder="e.g. PAS1234"
+                value={renameSlurm}
+                onChange={(e) => setRenameSlurm(e.currentTarget.value)}
+              />
+            )}
             <Textarea
               label="Description"
               value={renameDesc}

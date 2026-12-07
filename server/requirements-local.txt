@@ -1,0 +1,20 @@
+# Smart Labeler Local's server (SMART_LABELER_MODE=local), with the in-process triage
+# service. Keep in step with [project.dependencies] and the "triage" extra in the root
+# pyproject.toml. The hosted deployment uses labeler_env.yaml instead.
+flask>=3.0,<4
+flask-cors>=4
+flask-openapi3>=4,<5
+pydantic>=2.6,<3
+numpy>=1.24
+opencv-python-headless>=4.8
+pillow>=10
+requests>=2.31
+waitress>=3
+platformdirs>=4
+psutil>=5.9
+paramiko>=3.4
+keyring>=24
+fastapi>=0.110,<1
+uvicorn[standard]>=0.29,<1
+scikit-learn>=1.2,<2
+python-multipart>=0.0.9

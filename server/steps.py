@@ -370,7 +370,7 @@ def _protorcd_job(digid, body, *, app, name, description, mounts, app_args):
     }
 
 
-def _record_protorcd_job(res, what, on_success):
+def record_protorcd_job(res, what, on_success):
     sid = res.get("uuid") if res.get("status") == "success" else None
     if sid:
         print(f"{what} job submitted successfully with UUID: {sid}")
@@ -399,7 +399,7 @@ class ProtoRCDDetect:
         data = localize_file_inputs(data, token)
         print("Submitting ProtoRCD detect job with data:", data)
         res = submit_tapis_job(data, token)
-        return _record_protorcd_job(res, "ProtoRCD detect", lambda sid: update_protorcd(
+        return record_protorcd_job(res, "ProtoRCD detect", lambda sid: update_protorcd(
             digid, {"detect_config": body, "detect_job_id": sid}))
 
 
@@ -429,4 +429,4 @@ class ProtoRCDEmbed:
             # New embeddings may replace files a registered triage dataset was built from.
             update_protorcd(digid, {"triage_dataset_id": "", "triage_dataset_key": ""})
 
-        return _record_protorcd_job(res, "ProtoRCD embed", record)
+        return record_protorcd_job(res, "ProtoRCD embed", record)

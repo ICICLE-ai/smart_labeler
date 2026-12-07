@@ -41,12 +41,20 @@ def embedding_file(model, region):
 
 
 # ── Container arguments (shared with the Tapis jobs) ──────────────────────────
-def detect_args(body):
+def detect_args(body, paths=None):
     """run_detect.py arguments for a ProtoRCDDetectJobRequest, with inputs mounted at
-    /images, /output and (when a YAML config is given) /config."""
-    args = ["--image_dir", "/images", "--output", f"/output/{PROPOSALS_FILE}"]
-    if body.get("config_path"):
-        args += ["--config", f"/config/{posixpath.basename(body['config_path'])}"]
+    /images, /output and (when a YAML config is given) /config.
+
+    `paths` runs it without a container instead (Smart Labeler Local): the host
+    paths of "images", "output_file" and "config", and --device is passed."""
+    if paths is None:
+        args = ["--image_dir", "/images", "--output", f"/output/{PROPOSALS_FILE}"]
+        if body.get("config_path"):
+            args += ["--config", f"/config/{posixpath.basename(body['config_path'])}"]
+    else:
+        args = ["--image_dir", paths["images"], "--output", paths["output_file"]]
+        if body.get("config_path"):
+            args += ["--config", paths["config"]]
     for prompt in body["text_prompt"]:
         args += ["--text_prompt", prompt]
     args += [
@@ -68,6 +76,9 @@ def detect_args(body):
     for flag in ("return_masks", "compile_model", "overwrite", "keep_partial"):
         if body.get(flag):
             args.append(f"--{flag}")
+    # The published container images predate --device; they always use the GPU.
+    if paths is not None and body.get("device", "auto") != "auto":
+        args += ["--device", body["device"]]
     args += ["--log_level", body.get("log_level", "INFO")]
     return args
 
@@ -80,24 +91,34 @@ def detect_mounts(body):
     return mounts
 
 
-def embed_args(body):
+def embed_args(body, paths=None):
     """run_embed.py arguments for a ProtoRCDEmbedJobRequest, with inputs mounted at
-    /coco, /images, /output and (when weights are given) /weights."""
+    /coco, /images, /output and (when weights are given) /weights.
+
+    `paths` runs it without a container instead (Smart Labeler Local): the host
+    paths of "coco", "images", "output_dir" and "weights"."""
+    device = body.get("device", "cuda")
+    if paths is None:
+        # Cluster nodes have CUDA or nothing; "auto"/"mps" only mean something locally.
+        device = device if device in ("cuda", "cpu") else "cuda"
+        paths = {"coco": f"/coco/{posixpath.basename(body['cocoPath'])}", "images": "/images",
+                 "output_dir": "/output",
+                 "weights": f"/weights/{posixpath.basename(body.get('dinov3_weights') or '')}"}
     args = [
-        "--coco", f"/coco/{posixpath.basename(body['cocoPath'])}",
-        "--image_dir", "/images",
-        "--output_dir", "/output",
+        "--coco", paths["coco"],
+        "--image_dir", paths["images"],
+        "--output_dir", paths["output_dir"],
         "--models", *body["models"],
         "--region", body["region"],
         "--batch_size", body["batch_size"],
-        "--device", body.get("device", "cuda"),
+        "--device", device,
         "--dtype", body["dtype"],
         "--dinov3_model_size", body["dinov3_model_size"],
         "--dinov3_image_size", body["dinov3_image_size"],
         "--svd_components", body.get("svd_components", 500),
     ]
     if body.get("dinov3_weights"):
-        args += ["--dinov3_weights", f"/weights/{posixpath.basename(body['dinov3_weights'])}"]
+        args += ["--dinov3_weights", paths["weights"]]
     if body.get("overwrite"):
         args.append("--overwrite")
     args += ["--log_level", body.get("log_level", "INFO")]
@@ -162,7 +183,7 @@ def render(stage, body, cluster, *, root="", pipeline_id="", mode="batch", scrip
     image = cluster.get("image") or DEFAULT_IMAGES[stage]
     args = detect_args(body) if stage == "detect" else embed_args(body)
     mounts = detect_mounts(body) if stage == "detect" else embed_mounts(body)
-    needs_gpu = stage == "detect" or body.get("device", "cuda") == "cuda"
+    needs_gpu = stage == "detect" or body.get("device", "cuda") != "cpu"
     gpus = cluster.get("gpus", 1) if needs_gpu else 0
 
     slurm = [f"--job-name={name}"]
