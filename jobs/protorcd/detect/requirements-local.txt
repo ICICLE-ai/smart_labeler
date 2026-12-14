@@ -1,0 +1,15 @@
+# The detect stage's packages for Smart Labeler Local (`smart-labeler setup-jobs`),
+# matching detect.def. torch/torchvision are installed first, from the index that
+# fits the machine (CUDA, CPU or macOS), then these. Keep the two in step.
+numpy==1.26.4
+opencv-python==4.11.0.86
+Pillow
+tqdm
+pyyaml
+sahi
+pycocotools
+huggingface_hub
+psutil
+einops
+setuptools<81
+sam3 @ git+https://github.com/facebookresearch/sam3.git@31cb7e624e4fe95301b1be1d4e809111593d2e45

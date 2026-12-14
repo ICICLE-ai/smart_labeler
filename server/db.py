@@ -2,59 +2,149 @@ import os
 import re
 import requests
 import json
-import psycopg2
-from psycopg2 import pool
-from psycopg2.extras import RealDictCursor
+import threading
 import time
 
+from local.settings import IS_LOCAL
 
-DB_HOST = os.getenv("DB_HOST", "localhost")
-DB_PORT_STR = os.getenv("DB_PORT", "5432")
-DB_NAME = os.getenv("DB_NAME", "postgres")
-DB_USER = os.getenv("DB_USER", "brijeshnanda")
-DB_PASSWORD = os.getenv("DB_PASSWORD", "")
-
-DB_PORT = int(DB_PORT_STR)
-DB_POOL_MIN = int(os.getenv("DB_POOL_MIN", "2"))
-DB_POOL_MAX = int(os.getenv("DB_POOL_MAX", "20"))
+# Postgres for the hosted deployment; SQLite (one file in the user's data directory)
+# for Smart Labeler Local. Queries are written for Postgres and translated by _sql().
+DB_BACKEND = os.getenv("DB_BACKEND", "sqlite" if IS_LOCAL else "postgres").strip().lower()
 
 TAPIS_BASE_URL = os.getenv("TAPIS_BASE_URL", "https://icicleai.tapis.io")
 
-print(f"connecting to database at {DB_HOST}:{DB_PORT} (db={DB_NAME}, user={DB_USER})")
-
-# Retry with backoff: in containerized deployments (e.g. Tapis Pods) this
-# service may start before the database is reachable. A bounded retry avoids
-# an instant crash-loop; on final failure the error names the env vars to set.
-_DB_CONNECT_ATTEMPTS = int(os.getenv("DB_CONNECT_ATTEMPTS", "5"))
 connection_pool = None
-for _attempt in range(1, _DB_CONNECT_ATTEMPTS + 1):
-    try:
-        connection_pool = pool.ThreadedConnectionPool(
-            DB_POOL_MIN,
-            DB_POOL_MAX,
-            host=DB_HOST,
-            port=DB_PORT,
-            database=DB_NAME,
-            user=DB_USER,
-            password=DB_PASSWORD,
-        )
-        break
-    except psycopg2.OperationalError as e:
-        if _attempt == _DB_CONNECT_ATTEMPTS:
-            raise RuntimeError(
-                f"Could not connect to Postgres at {DB_HOST}:{DB_PORT} after "
-                f"{_DB_CONNECT_ATTEMPTS} attempts. If this is running in a container/pod, "
-                "set DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD environment "
-                "variables to point at the actual database (localhost only works when "
-                f"Postgres runs in the same host/container). Last error: {e}"
-            ) from e
-        wait = 2 ** (_attempt - 1)
-        print(f"database not reachable (attempt {_attempt}/{_DB_CONNECT_ATTEMPTS}), retrying in {wait}s: {e}")
-        time.sleep(wait)
-print("done connecting to database")
+
+if DB_BACKEND == "postgres":
+    import psycopg2
+    from psycopg2 import pool
+    from psycopg2.extras import RealDictCursor
+
+    DB_HOST = os.getenv("DB_HOST", "localhost")
+    DB_PORT_STR = os.getenv("DB_PORT", "5432")
+    DB_NAME = os.getenv("DB_NAME", "postgres")
+    DB_USER = os.getenv("DB_USER", "brijeshnanda")
+    DB_PASSWORD = os.getenv("DB_PASSWORD", "")
+
+    DB_PORT = int(DB_PORT_STR)
+    DB_POOL_MIN = int(os.getenv("DB_POOL_MIN", "2"))
+    DB_POOL_MAX = int(os.getenv("DB_POOL_MAX", "20"))
+
+    print(f"connecting to database at {DB_HOST}:{DB_PORT} (db={DB_NAME}, user={DB_USER})")
+
+    # Retry with backoff: in containerized deployments (e.g. Tapis Pods) this
+    # service may start before the database is reachable. A bounded retry avoids
+    # an instant crash-loop; on final failure the error names the env vars to set.
+    _DB_CONNECT_ATTEMPTS = int(os.getenv("DB_CONNECT_ATTEMPTS", "5"))
+    for _attempt in range(1, _DB_CONNECT_ATTEMPTS + 1):
+        try:
+            connection_pool = pool.ThreadedConnectionPool(
+                DB_POOL_MIN,
+                DB_POOL_MAX,
+                host=DB_HOST,
+                port=DB_PORT,
+                database=DB_NAME,
+                user=DB_USER,
+                password=DB_PASSWORD,
+            )
+            break
+        except psycopg2.OperationalError as e:
+            if _attempt == _DB_CONNECT_ATTEMPTS:
+                raise RuntimeError(
+                    f"Could not connect to Postgres at {DB_HOST}:{DB_PORT} after "
+                    f"{_DB_CONNECT_ATTEMPTS} attempts. If this is running in a container/pod, "
+                    "set DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD environment "
+                    "variables to point at the actual database (localhost only works when "
+                    f"Postgres runs in the same host/container). Last error: {e}"
+                ) from e
+            wait = 2 ** (_attempt - 1)
+            print(f"database not reachable (attempt {_attempt}/{_DB_CONNECT_ATTEMPTS}), retrying in {wait}s: {e}")
+            time.sleep(wait)
+    print("done connecting to database")
+
+elif DB_BACKEND == "sqlite":
+    import sqlite3
+    from local.settings import db_path
+
+    if sqlite3.sqlite_version_info < (3, 35):
+        raise RuntimeError(f"SQLite 3.35 or newer is required (this Python has {sqlite3.sqlite_version}).")
+
+    SQLITE_PATH = str(db_path())
+    # One connection per thread; writes are serialised so concurrent requests and
+    # the job monitor never see "database is locked".
+    _sqlite_local = threading.local()
+    _sqlite_write_lock = threading.RLock()
+    print(f"using SQLite database at {SQLITE_PATH}")
+
+    def _dict_row(cursor, row):
+        # Postgres folds unquoted identifiers to lower case and the code reads rows
+        # that way (row["srcimgdir"]); SQLite keeps the declared case.
+        return {d[0].lower(): row[i] for i, d in enumerate(cursor.description)}
+
+    def _sqlite_conn():
+        conn = getattr(_sqlite_local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(SQLITE_PATH, timeout=30)
+            conn.row_factory = _dict_row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA busy_timeout=30000")
+            _sqlite_local.conn = conn
+        return conn
+
+else:
+    raise RuntimeError(f"Unknown DB_BACKEND {DB_BACKEND!r}; use postgres or sqlite.")
+
+
+def _sql(querystring):
+    """A query written for Postgres, in this backend's dialect."""
+    if DB_BACKEND != "sqlite":
+        return querystring
+    q = querystring.replace("%s", "?")
+    q = re.sub(r"\bSERIAL PRIMARY KEY\b", "INTEGER PRIMARY KEY AUTOINCREMENT", q)
+    # A SERIAL column that is not the key only fed LASTVAL(); SQLite has rowid.
+    q = re.sub(r"\n\s*\w+ SERIAL,", "", q)
+    return q
+
+
+_WRITE = re.compile(r"\s*(INSERT|CREATE|UPDATE|ALTER|DROP|TRUNCATE|DELETE)\b")
+
+
+def _sqlite_execute(querystring, values):
+    conn = _sqlite_conn()
+    sql = _sql(querystring)
+    normalized = querystring.upper().lstrip()
+    if _WRITE.match(normalized):
+        with _sqlite_write_lock:
+            try:
+                cursor = conn.execute(sql, tuple(values) if values is not None else ())
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            return cursor.lastrowid if normalized.startswith("INSERT") else []
+    return conn.execute(sql, tuple(values) if values is not None else ()).fetchall()
+
+
+def add_column(table, column, decl):
+    """ALTER TABLE ... ADD COLUMN IF NOT EXISTS, which SQLite lacks."""
+    if DB_BACKEND == "sqlite":
+        existing = {r["name"].lower() for r in execute_query(f'PRAGMA table_info({table})', None)}
+        if column.lower() not in existing:
+            execute_query(f"ALTER TABLE {table} ADD COLUMN {column} {decl}", None)
+        return
+    execute_query(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {decl}", None)
+
+
+def postgres_only(querystring):
+    """Migrations of long-lived Postgres databases; a new SQLite file never needs them."""
+    if DB_BACKEND == "postgres":
+        execute_query(querystring, None)
 
 
 def execute_query(querystring, values):
+    if DB_BACKEND == "sqlite":
+        return _sqlite_execute(querystring, values)
     connection = None
     cursor = None
     try:
@@ -186,18 +276,12 @@ for col, defval in [
     ("memory_mb", "64800"),
     ("max_minutes", "210"),
 ]:
-    execute_query(
-        f"ALTER TABLE query_image_configuration ADD COLUMN IF NOT EXISTS {col} INTEGER DEFAULT {defval}",
-        None,
-    )
+    add_column("query_image_configuration", col, f"INTEGER DEFAULT {defval}")
 
 # The classification job keeps its own name. It used to be written to `name`,
 # which the proposal job owns, so submitting a classification renamed the
 # proposal configuration it was run against.
-execute_query(
-    "ALTER TABLE query_image_configuration ADD COLUMN IF NOT EXISTS classification_name TEXT DEFAULT ''",
-    None,
-)
+add_column("query_image_configuration", "classification_name", "TEXT DEFAULT ''")
 
 execute_query(
     """CREATE TABLE IF NOT EXISTS object_detection(
@@ -224,18 +308,18 @@ execute_query(
 )
 
 # Migrations for existing databases
-execute_query("ALTER TABLE pipeline ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''", None)
-execute_query("ALTER TABLE pipeline ADD COLUMN IF NOT EXISTS type TEXT DEFAULT 'DETECTION'", None)
-execute_query("ALTER TABLE pipeline DROP CONSTRAINT IF EXISTS pipeline_pipelineuser_fkey", None)
-execute_query("ALTER TABLE pipeline DROP COLUMN IF EXISTS metadata", None)
-execute_query("ALTER TABLE object_detection DROP COLUMN IF EXISTS percentcomplete", None)
-execute_query("ALTER TABLE annotator_configuration ADD COLUMN IF NOT EXISTS fileType TEXT DEFAULT 'default'", None)
+add_column("pipeline", "description", "TEXT DEFAULT ''")
+add_column("pipeline", "type", "TEXT DEFAULT 'DETECTION'")
+postgres_only("ALTER TABLE pipeline DROP CONSTRAINT IF EXISTS pipeline_pipelineuser_fkey")
+postgres_only("ALTER TABLE pipeline DROP COLUMN IF EXISTS metadata")
+postgres_only("ALTER TABLE object_detection DROP COLUMN IF EXISTS percentcomplete")
+add_column("annotator_configuration", "fileType", "TEXT DEFAULT 'default'")
 # The Tapis system the annotation FILE lives on. Kept apart from `system`, which
 # is the system holding the source IMAGES: the save dialog lets those differ, and
 # with one column the file was written to one system and read back from another.
 # Empty means "same as system", which is how every pre-existing row behaves.
-execute_query("ALTER TABLE annotator_configuration ADD COLUMN IF NOT EXISTS annotationSystem TEXT DEFAULT ''", None)
-execute_query('ALTER TABLE "user" ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE', None)
+add_column("annotator_configuration", "annotationSystem", "TEXT DEFAULT ''")
+add_column('"user"', "is_admin", "BOOLEAN DEFAULT FALSE")
 
 # ProtoRCD pipelines: the proposal job, the embedding jobs (any number, each
 # running one or more models) and the triage dataset/session they feed. Configs
@@ -258,11 +342,11 @@ execute_query(
     None,
 )
 # Tables created before embedding jobs became a list.
-execute_query("ALTER TABLE protorcd ADD COLUMN IF NOT EXISTS embed_jobs TEXT DEFAULT ''", None)
+add_column("protorcd", "embed_jobs", "TEXT DEFAULT ''")
 # ... and before triage could use files the user already had.
-execute_query("ALTER TABLE protorcd ADD COLUMN IF NOT EXISTS triage_files TEXT DEFAULT ''", None)
+add_column("protorcd", "triage_files", "TEXT DEFAULT ''")
 # ... and before triage results could be reviewed in the annotator.
-execute_query("ALTER TABLE protorcd ADD COLUMN IF NOT EXISTS review TEXT DEFAULT ''", None)
+add_column("protorcd", "review", "TEXT DEFAULT ''")
 
 # Scripts that run a ProtoRCD stage on the cluster without Tapis. They are fetched by
 # id with a plain curl from the cluster, so the id is long and random and the
@@ -285,10 +369,7 @@ execute_query(
 )
 
 _default_system = os.getenv("DEFAULT_SYSTEM", "expanse-tapis-static")
-execute_query(
-    f"ALTER TABLE object_detection ALTER COLUMN system SET DEFAULT '{_default_system}'",
-    None,
-)
+postgres_only(f"ALTER TABLE object_detection ALTER COLUMN system SET DEFAULT '{_default_system}'")
 
 
 def get_username(userid):
@@ -324,6 +405,8 @@ def is_demo_pipeline(pipeline_id):
 
 
 def make_jobdir(dataloc, pipeid, token, js=None):
+    if IS_LOCAL:
+        raise RuntimeError("make_jobdir uses Tapis and is not available in Smart Labeler Local.")
     if dataloc[-1] == "/":
         dataloc = dataloc[0:-1]
     digidpath = dataloc[0 : dataloc.rfind("/")] + "/harvest_jobs/" + pipeid
@@ -426,6 +509,58 @@ def delete_pipeline(pipeline_id, user):
         ("DELETE FROM pipeline WHERE pipelineid = %s", (pipeline_id,)),
     )
 
+    try:
+        deleted = run_transaction(statements)
+        if deleted == 0:
+            # The pipeline row was already gone. Treat as success so a retry after a
+            # half-finished delete does not look like a failure.
+            print(f"pipeline {pipeline_id} was already absent at delete time")
+        return True
+    except Exception as e:
+        fk_table = _foreign_key_violation(e)
+        if fk_table is not None:
+            # Names the table still holding a reference, which is the one piece of
+            # information needed to fix this.
+            raise PipelineDeleteError(
+                f"This pipeline still has data attached to it in \"{fk_table}\", so it cannot "
+                f"be removed yet. Nothing was deleted.",
+                cause=e,
+            ) from e
+        print(f"Error deleting pipeline {pipeline_id}: {e}")
+        raise PipelineDeleteError(
+            "The pipeline could not be deleted because the database refused the "
+            "request. Nothing was deleted.",
+            cause=e,
+        ) from e
+
+
+def _foreign_key_violation(e):
+    """The referencing table's name (or "another record") if `e` is a foreign key
+    violation, else None."""
+    if DB_BACKEND == "postgres":
+        if isinstance(e, psycopg2.errors.ForeignKeyViolation):
+            return getattr(getattr(e, "diag", None), "table_name", None) or "another record"
+        return None
+    if isinstance(e, sqlite3.IntegrityError) and "FOREIGN KEY" in str(e).upper():
+        return "another record"
+    return None
+
+
+def run_transaction(statements):
+    """Run (query, values) pairs as one transaction; returns the last statement's rowcount."""
+    if DB_BACKEND == "sqlite":
+        conn = _sqlite_conn()
+        with _sqlite_write_lock:
+            try:
+                cursor = None
+                for querystring, values in statements:
+                    cursor = conn.execute(_sql(querystring), values)
+                conn.commit()
+                return cursor.rowcount if cursor else 0
+            except Exception:
+                conn.rollback()
+                raise
+
     connection = None
     cursor = None
     try:
@@ -433,39 +568,16 @@ def delete_pipeline(pipeline_id, user):
         cursor = connection.cursor(cursor_factory=RealDictCursor)
         for querystring, values in statements:
             cursor.execute(querystring, values)
-        deleted = cursor.rowcount
+        rowcount = cursor.rowcount
         connection.commit()
-        if deleted == 0:
-            # The pipeline row was already gone. Treat as success so a retry after a
-            # half-finished delete does not look like a failure.
-            print(f"pipeline {pipeline_id} was already absent at delete time")
-        return True
-    except psycopg2.errors.ForeignKeyViolation as e:
+        return rowcount
+    except Exception:
         if connection:
             try:
                 connection.rollback()
             except Exception:
                 pass
-        # Names the table still holding a reference, which is the one piece of
-        # information needed to fix this.
-        detail = getattr(getattr(e, "diag", None), "table_name", None) or "another record"
-        raise PipelineDeleteError(
-            f"This pipeline still has data attached to it in \"{detail}\", so it cannot "
-            f"be removed yet. Nothing was deleted.",
-            cause=e,
-        ) from e
-    except Exception as e:
-        if connection:
-            try:
-                connection.rollback()
-            except Exception:
-                pass
-        print(f"Error deleting pipeline {pipeline_id}: {e}")
-        raise PipelineDeleteError(
-            "The pipeline could not be deleted because the database refused the "
-            "request. Nothing was deleted.",
-            cause=e,
-        ) from e
+        raise
     finally:
         if cursor:
             try:
@@ -821,6 +933,13 @@ def add_protorcd_embed_job(pipeline_id, job_id, config):
         (pipeline_id,),
     )
     entry = {"job_id": job_id, "config": config, "submitted": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    if DB_BACKEND == "sqlite":
+        execute_query(
+            "UPDATE protorcd SET embed_jobs = json_insert(COALESCE(NULLIF(embed_jobs, ''), '[]'), '$[#]', json(%s)) "
+            "WHERE parentpipeline = %s",
+            (json.dumps(entry), pipeline_id),
+        )
+        return
     execute_query(
         "UPDATE protorcd SET embed_jobs = (COALESCE(NULLIF(embed_jobs, ''), '[]')::jsonb || %s::jsonb)::text "
         "WHERE parentpipeline = %s",
@@ -844,9 +963,13 @@ def get_protorcd_script(script_id):
 
 def latest_protorcd_scripts(pipeline_id):
     """The newest script of each stage, without the script bodies."""
+    # A window function rather than Postgres's DISTINCT ON, so SQLite runs it too.
     rows = execute_query(
-        "SELECT DISTINCT ON (stage) id, stage, created, config, cluster, outputs FROM protorcd_script "
-        "WHERE parentpipeline = %s ORDER BY stage, created DESC",
+        "SELECT id, stage, created, config, cluster, outputs FROM ("
+        "  SELECT id, stage, created, config, cluster, outputs,"
+        "         ROW_NUMBER() OVER (PARTITION BY stage ORDER BY created DESC) AS rn"
+        "  FROM protorcd_script WHERE parentpipeline = %s"
+        ") newest WHERE rn = 1 ORDER BY stage",
         (pipeline_id,),
     )
     return {r["stage"]: {"id": r["id"], "stage": r["stage"], "created": r["created"],

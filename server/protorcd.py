@@ -18,6 +18,8 @@ import urllib.parse
 
 import requests
 
+from local.settings import IS_LOCAL
+
 TRIAGE_SERVICE_URL = os.getenv("TRIAGE_SERVICE_URL", "").rstrip("/")
 # What a browser uses to reach the service, when it differs from the URL this
 # server uses (e.g. an in-cluster Service name vs. the public ingress).
@@ -146,7 +148,34 @@ def dataset_key(inputs, labels):
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
+def _local_backend(system):
+    """Smart Labeler Local: the file backend for `system` (this computer or an SSH
+    profile), else None for a Tapis system."""
+    if not IS_LOCAL:
+        return None
+    from local.files.base import FileError
+    from local.files.registry import files_for
+    try:
+        return files_for(system)
+    except FileError as e:
+        raise TriageError(e.message, e.status) from e
+
+
 def _download(system, path, dest, token):
+    backend = _local_backend(system)
+    if backend is not None:
+        from local.files.base import FileError
+        try:
+            if not backend.exists(path):
+                raise TriageError(f"{path} does not exist. Did the job finish writing it?", 409)
+            if hasattr(backend, "download"):
+                backend.download(path, dest)
+            else:
+                with open(dest, "wb") as f:
+                    f.write(backend.read_bytes(path))
+        except FileError as e:
+            raise TriageError(f"Could not read {path}: {e.message}", e.status) from e
+        return
     url = f"{TAPIS_BASE_URL}/v3/files/content/{system}/{urllib.parse.quote(path.lstrip('/'), safe='/-_.')}"
     try:
         with requests.get(url, headers={"X-Tapis-Token": token}, stream=True, timeout=600) as resp:
@@ -168,6 +197,8 @@ def dataset_exists(dataset_id):
 
 def register_dataset(name, inputs, labels, token):
     """Copy the job outputs from the HPC system to the triage service. Returns the dataset id."""
+    if IS_LOCAL:
+        return _register_local_dataset(name, inputs, labels)
     with tempfile.TemporaryDirectory(prefix="protorcd_") as tmp:
         local = {}
         for key in ("coco", "dinov3", "bioclip"):
@@ -189,6 +220,42 @@ def register_dataset(name, inputs, labels, token):
         # model); that is the user's to fix, so it is passed on as such.
         raise TriageError(f"The triage service refused the proposals or embedding files: {_detail(resp)}",
                           400 if resp.status_code == 400 else 502)
+    return resp.json()["dataset_id"]
+
+
+def _register_local_dataset(name, inputs, labels):
+    """Smart Labeler Local: the triage service reads the files in place on this computer.
+    Files on an SSH profile are fetched into the data folder first."""
+    from local import settings as local_settings
+    from local.files.base import FileError
+    from local.files.local_fs import LocalFS
+
+    files, image_root = {}, None
+    if inputs["system"] == local_settings.LOCAL_SYSTEM:
+        fs = LocalFS()
+        try:
+            for key in ("coco", "dinov3", "bioclip"):
+                real = fs.resolve(inputs[key])
+                if not real.is_file():
+                    raise TriageError(f"{inputs[key]} does not exist. Did the job finish writing it?", 409)
+                files[key] = str(real)
+            image_root = str(fs.resolve(inputs["image_dir"]))
+        except FileError as e:
+            raise TriageError(e.message, e.status) from e
+    else:
+        cache = local_settings.data_dir() / "triage_inputs" / dataset_key(inputs, labels)[:16]
+        cache.mkdir(parents=True, exist_ok=True)
+        for key in ("coco", "dinov3", "bioclip"):
+            files[key] = str(cache / f"{key}{os.path.splitext(inputs[key])[1]}")
+            _download(inputs["system"], inputs[key], files[key], None)
+    resp = _call("POST", "/datasets/register", timeout=REGISTER_TIMEOUT_S, json={
+        "name": name, "coco_uri": files["coco"], "dinov3_uri": files["dinov3"],
+        "bioclip_uri": files["bioclip"], "image_root": image_root,
+        "labels": {int(k): v for k, v in labels.items()},
+    })
+    if resp.status_code != 201:
+        raise TriageError(f"The triage service refused the proposals or embedding files: {_detail(resp)}",
+                          400 if resp.status_code in (400, 422) else 502)
     return resp.json()["dataset_id"]
 
 
@@ -241,6 +308,14 @@ def connection(state):
 
 
 def save_to_tapis(system, path, content, token, what="the export"):
+    backend = _local_backend(system)
+    if backend is not None:
+        from local.files.base import FileError
+        try:
+            backend.write_bytes(path, content)
+        except FileError as e:
+            raise TriageError(f"Could not save {what} to {path}: {e.message}", e.status) from e
+        return
     url = f"{TAPIS_BASE_URL}/v3/files/ops/{system}/{urllib.parse.quote(path.lstrip('/'), safe='/-_.')}"
     files = [("file", (os.path.basename(path), content, "application/json"))]
     try:

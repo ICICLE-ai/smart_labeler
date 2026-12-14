@@ -23,7 +23,12 @@ export let allowed_systems: { value: string; label: string }[] = [
    { value: "expanse-tapis-static", label: "Expanse - Authenticated (SDSC)" },
 ];
 
-export const DEFAULT_SYSTEM = "expanse-tapis-static";
+// Reassigned by initConfig() from the runtime config (e.g. "local" in Smart Labeler Local).
+export let DEFAULT_SYSTEM = "expanse-tapis-static";
+
+let _mode: "local" | "hosted" = "hosted";
+let _jobPollMs = 30_000;
+let _features: NonNullable<RuntimeEnv["features"]> = {};
 
 export let EMBEDDERS: string[] = [
    "OWLv2 Large Patch14 Ensemble",
@@ -46,6 +51,10 @@ export const initConfig = (env: RuntimeEnv) => {
    if (env.embedders) EMBEDDERS = env.embedders.split(",");
    if (env.proposers) PROPOSERS = env.proposers.split(",");
    _annotatorType = env.annotatorType ? env.annotatorType.toUpperCase() : null;
+   _mode = env.mode === "local" ? "local" : "hosted";
+   if (env.defaultSystem) DEFAULT_SYSTEM = env.defaultSystem;
+   if (env.jobPollMs) _jobPollMs = env.jobPollMs;
+   _features = env.features ?? {};
 
    // The @icicle-ai/* packages are deployment-agnostic: they hold the same
    // endpoints in their own module-level config so they can be reused outside
@@ -107,11 +116,29 @@ export const getSam3VideoUrl = () => _sam3VideoUrl;
 export const getSam3VideoAuth = () => _sam3VideoAuth;
 export const getTapisBaseURL = () => _tapisBase;
 export const getAnnotatorType = () => _annotatorType;
+/**
+ * Smart Labeler Local: re-read the systems (this computer and the SSH profiles) after
+ * profiles change, so pickers opened from now on list them without a reload.
+ */
+export const refreshSystems = async (token: string) => {
+   if (_mode !== "local") return;
+   const res = await fetch(`${_baseUrl}/local/systems`, { headers: { "Tapis-Token": token } });
+   if (!res.ok) return;
+   allowed_systems = (await res.json()).map((s: { value: string; label: string }) => ({ value: s.value, label: s.label }));
+   configureTapisFileExplorer({ allowedSystems: allowed_systems });
+};
+
+/** True in Smart Labeler Local: no Tapis, files and jobs on this computer or SSH clusters. */
+export const isLocalMode = () => _mode === "local";
+export const getJobPollMs = () => _jobPollMs;
+/** Whether an optional part of the app is on (everything is, unless the config turns it off). */
+export const hasFeature = (name: keyof NonNullable<RuntimeEnv["features"]>) => _features[name] !== false;
 
 // Full application title per annotator type. Falls back to the bare product
 // name when the type is unset (show-all mode) or unrecognised.
 export const APP_TITLES: Record<string, string> = {
    DETECTION: "Smart Labeling Service for Object Detection",
+   PROTORCD: "Smart Labeler",
    SEGMENTATION: "Intelligent Semantic Segmentation & Annotation",
    VIDEO_SEGMENTATION: "Video Segmentation & Tracking",
 };

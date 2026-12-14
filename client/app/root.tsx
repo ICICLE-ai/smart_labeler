@@ -3,6 +3,7 @@
 import "@mantine/core/styles.css";
 import "~/styles/global-overrides.css";
 import {
+  type ClientLoaderFunctionArgs,
   Links,
   Meta,
   MetaFunction,
@@ -49,6 +50,30 @@ export async function loader() {
       demoVideoUrl:  process.env.DEMO_VIDEO_URL ?? "https://www.youtube.com/watch?v=8_My9auZnds",
     } satisfies RuntimeEnv,
   };
+}
+
+/**
+ * Smart Labeler Local is built as a static single-page app (SL_TARGET=local, see
+ * vite.config.ts), which has no server to run `loader`: the build drops it, and the
+ * runtime settings come from /config.json, served by the local app. The hosted
+ * build keeps using `loader`.
+ */
+const LOCAL_BUILD = import.meta.env.VITE_SL_TARGET === "local";
+
+export async function clientLoader({ serverLoader }: ClientLoaderFunctionArgs) {
+  if (LOCAL_BUILD) {
+    const res = await fetch("/config.json", { cache: "no-store" });
+    if (!res.ok) throw new Error(`Smart Labeler's settings could not be loaded (HTTP ${res.status}).`);
+    return (await res.json()) as { ENV: RuntimeEnv };
+  }
+  return serverLoader<typeof loader>();
+}
+clientLoader.hydrate = LOCAL_BUILD;
+
+export function HydrateFallback() {
+  return (
+    <div style={{ fontFamily: "system-ui, sans-serif", padding: 48, color: "#555" }}>Loading Smart Labeler…</div>
+  );
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {

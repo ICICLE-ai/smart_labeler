@@ -277,6 +277,9 @@ def run(args: argparse.Namespace) -> int:
     if num_annotations == 0:
         log.warning("The COCO file has no proposals; writing empty embedding files")
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    if args.device == "auto":
+        from embed.devices import pick_device
+        args.device = pick_device("auto")
     log_environment(args.device)
 
     for model_name in args.models:
@@ -363,7 +366,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Crop the box, or the box with pixels outside the mask blacked "
                              "out (needs stage 1 --return_masks). Default: box")
     parser.add_argument("--batch_size", type=int, default=16)
-    parser.add_argument("--device", default="cuda")
+    parser.add_argument("--device", default="cuda",
+                        help="cuda, cuda:N, mps (Apple GPU), cpu, or auto for the best available")
     parser.add_argument("--dtype", choices=("float32", "float16"), default="float32",
                         help="Stored embedding dtype; float16 halves file size (default: float32)")
     parser.add_argument("--dinov3_model_size", choices=("small", "base", "large", "hugeplus"),

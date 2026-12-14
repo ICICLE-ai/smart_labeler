@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchAndReturnData, JobStatus } from "~/utils/utils";
+import { fetchAndReturnData, getJobPollMs, JobStatus } from "~/utils/utils";
 
-const TERMINAL = new Set<string>([JobStatus.FINISHED, JobStatus.FAILED, JobStatus.CANCELLED]);
-const POLL_MS = 30_000;
+export const TERMINAL = new Set<string>([JobStatus.FINISHED, JobStatus.FAILED, JobStatus.CANCELLED]);
 
 export interface JobStatusInfo {
    status: string | null;
@@ -11,7 +10,8 @@ export interface JobStatusInfo {
 }
 
 /**
- * Status of one Tapis job, polled every 30s until it reaches a terminal state.
+ * Status of one job, polled (every 30s for Tapis, a few seconds in Smart Labeler
+ * Local) until it reaches a terminal state.
  * `status` is null while unknown (no job yet, or the lookup failed).
  */
 export function useJobStatus(jobId: string | null | undefined, token: string) {
@@ -37,7 +37,7 @@ export function useJobStatus(jobId: string | null | undefined, token: string) {
       let cancelled = false;
       const tick = async () => {
          await refresh();
-         if (!cancelled) timer.current = setTimeout(tick, POLL_MS);
+         if (!cancelled) timer.current = setTimeout(tick, getJobPollMs());
       };
       tick();
       return () => {

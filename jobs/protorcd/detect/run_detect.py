@@ -268,6 +268,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--area_ratio_thresh", type=float)
     parser.add_argument("--return_masks", action="store_true", help="Also export RLE masks")
     parser.add_argument("--compile_model", action="store_true")
+    parser.add_argument("--device", default=os.environ.get("PROTORCD_DEVICE", "auto"),
+                        choices=("auto", "cuda", "mps", "cpu"), type=str.lower,
+                        help="Torch device (default: auto = CUDA, else Apple MPS, else CPU)")
     parser.add_argument("--overwrite", action="store_true", help="Ignore an existing checkpoint")
     parser.add_argument("--keep_partial", action="store_true",
                         help="Keep the checkpoint file after the COCO file is written")
@@ -279,6 +282,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    # Read by SAM3Detector (detector.pick_device).
+    os.environ["PROTORCD_DEVICE"] = args.device
     setup_logging(args.log_level)
     return run(args)
 

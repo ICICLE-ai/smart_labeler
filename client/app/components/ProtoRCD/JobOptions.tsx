@@ -118,9 +118,12 @@ export function EmbedOptions({ form }: { form: FormLike<EmbedConfig> }) {
          <Accordion.Panel>
             <Stack gap="sm">
                <SimpleGrid cols={{ base: 1, sm: 2 }}>
-                  <Select label="Device" allowDeselect={false} value={form.values.device}
-                     data={[{ value: "cuda", label: "GPU (cuda)" }, { value: "cpu", label: "CPU (slow; no GPU requested)" }]}
-                     onChange={(v) => form.setFieldValue("device", v ?? "cuda")} />
+                  {/* Jobs on this computer choose their device next to "Run on". */}
+                  {form.values.run_on !== "local" && (
+                     <Select label="Device" allowDeselect={false} value={form.values.device}
+                        data={[{ value: "cuda", label: "GPU (cuda)" }, { value: "cpu", label: "CPU (slow; no GPU requested)" }]}
+                        onChange={(v) => form.setFieldValue("device", v ?? "cuda")} />
+                  )}
                   <LogLevelSelect form={form} />
                   {debiased && (
                      <NumberOption form={form} name="svd_components" label="Debiasing SVD components" min={1}

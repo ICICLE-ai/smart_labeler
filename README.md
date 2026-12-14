@@ -18,6 +18,7 @@ An HPC-backed pipeline for object detection with two workflows: the 7-step **Cla
 ## Project documentation
 
 - [setup.md](./setup.md) — running the client and server locally
+- [docs/LOCAL.md](./docs/LOCAL.md) — Smart Labeler Local: the ProtoRCD pipeline on your own computer, without Tapis (jobs on your GPU or on an HPC cluster over SSH)
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — how to contribute and what a pull request should contain
 - [docs/TESTING.md](./docs/TESTING.md) — how a change is verified before merge and before deployment
 - [docs/user-tests/](./docs/user-tests/) — the manual test record

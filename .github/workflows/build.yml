@@ -72,6 +72,11 @@ jobs:
         # @mantine/dates). Add the step once that tree is fixed or excluded.
         run: npm run build
 
+      - name: Build Smart Labeler Local's single-page app
+        # The same sources as a static SPA (no Remix server), as the
+        # `smart-labeler` package ships them; see docs/LOCAL.md.
+        run: SL_TARGET=local npm run build && test -f build/client/index.html
+
   server:
     name: Check server
     runs-on: ubuntu-latest
@@ -115,3 +120,32 @@ jobs:
         run: |
           set -euo pipefail
           git ls-files '*.sh' -z | xargs -0 -r -n1 bash -n
+
+  local:
+    name: Test Smart Labeler Local
+    # Local mode (SMART_LABELER_MODE=local) on the three operating systems it
+    # supports. The tests run a whole pipeline with stub jobs, the real triage
+    # service and a pretend Slurm cluster, and check nothing leaves the machine.
+    # Windows path handling is unit-tested on these too; the end-to-end tests
+    # need POSIX (shell-script stub environments, symlinks).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: server/requirements-local.txt
+
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r server/requirements-local.txt pytest
+
+      - name: Run tests
+        run: python -m pytest server/tests/local -q

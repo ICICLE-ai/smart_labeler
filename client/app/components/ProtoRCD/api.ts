@@ -17,8 +17,21 @@ export interface HPCResources {
 
 export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR";
 
+/** Torch device. "auto" and "mps" (Apple GPUs) are for jobs on this computer in Smart Labeler Local. */
+export type Device = "auto" | "cuda" | "mps" | "cpu";
+
+/**
+ * Smart Labeler Local only: where a job runs ("local" = this computer, or an SSH
+ * profile's system id), and for SSH profiles, whether through sbatch or an
+ * interactive srun session. Absent for Tapis jobs.
+ */
+export interface RunTarget {
+   run_on?: string;
+   execution?: { mode: "batch" | "interactive" };
+}
+
 /** Every option of jobs/protorcd/detect/run_detect.py; paths are on `system`. */
-export interface DetectConfig extends HPCResources {
+export interface DetectConfig extends HPCResources, RunTarget {
    name: string;
    system: string;
    imageDir: string;
@@ -40,6 +53,7 @@ export interface DetectConfig extends HPCResources {
    area_ratio_thresh: number;
    return_masks: boolean;
    compile_model: boolean;
+   device?: Device;
    /** Optional ProtoRCD SAM3 YAML config; the options above override it. */
    config_path: string;
    overwrite: boolean;
@@ -57,7 +71,7 @@ export const EMBED_MODELS: { value: EmbedModel; label: string }[] = [
 
 export const embedModelLabel = (model: string) => EMBED_MODELS.find((m) => m.value === model)?.label ?? model;
 
-export interface EmbedConfig extends HPCResources {
+export interface EmbedConfig extends HPCResources, RunTarget {
    name: string;
    system: string;
    imageDir: string;
@@ -70,7 +84,7 @@ export interface EmbedConfig extends HPCResources {
    dinov3_model_size: "small" | "base" | "large" | "hugeplus";
    dinov3_image_size: number;
    dinov3_weights: string;
-   device: "cuda" | "cpu";
+   device: Device;
    svd_components: number;
    overwrite: boolean;
    log_level: LogLevel;

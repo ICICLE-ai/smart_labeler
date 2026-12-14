@@ -1,8 +1,12 @@
 # Copied from ProtoRCD protorcd_pipeline/detect/sam3_text/detector.py @ accd349 (BSD-3-Clause, see jobs/protorcd/LICENSE),
-# with one change: model calls go through _forward_image/_forward_text/_forward_grounding,
-# which run them under bfloat16 autocast (see _autocast).
+# with two changes: model calls go through _forward_image/_forward_text/_forward_grounding,
+# which run them under bfloat16 autocast (see _autocast); and the device comes from
+# pick_device() ($PROTORCD_DEVICE: auto, cuda, mps or cpu) instead of always CUDA-else-CPU,
+# so Smart Labeler Local can run it on Apple GPUs.
 """SAM3 detector with text-prompt, batch, and SAHI inference support."""
 from __future__ import annotations
+
+import os
 
 import numpy as np
 import torch
@@ -30,6 +34,22 @@ from .sahi_utils import (
 from .utils import Config
 
 
+def pick_device(requested: str | None = None) -> str:
+    """The torch device to run on: `requested` (or $PROTORCD_DEVICE) when it is
+    available, else the best available one (CUDA, then Apple MPS, then CPU)."""
+    requested = (requested or os.environ.get("PROTORCD_DEVICE") or "auto").lower()
+    mps = getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available()
+    if requested.startswith("cuda") and torch.cuda.is_available():
+        return requested
+    if requested == "mps" and mps:
+        return "mps"
+    if requested == "cpu":
+        return "cpu"
+    if requested not in ("auto", "cuda", "mps"):
+        raise ValueError(f"Unknown device {requested!r}; use auto, cuda, mps or cpu")
+    return "cuda" if torch.cuda.is_available() else "mps" if mps else "cpu"
+
+
 class SAM3Detector:
     """
     SAM3-based object detector supporting SAHI (sliced) and batch (full-image) inference.
@@ -46,7 +66,7 @@ class SAM3Detector:
 
     def __init__(self, config: Config):
         self.config = config
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = pick_device()
 
         if self.device == "cuda":
             torch.backends.cudnn.benchmark = True

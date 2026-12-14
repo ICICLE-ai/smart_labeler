@@ -7,7 +7,7 @@ import icicleIcon from "../../assets/icicleIcon.jpg";
 import { IconDotsVertical, IconKey, IconCheck, IconAlertCircle } from "@tabler/icons-react";
 import { useState } from "react";
 import { useCookies } from "react-cookie";
-import { getAppTitle, getBaseURL } from "~/utils/utils";
+import { getAppTitle, getBaseURL, isLocalMode } from "~/utils/utils";
 import { useAppConfig } from "~/context/AppConfigContext";
 
 const links = [
@@ -15,6 +15,13 @@ const links = [
   { link: "/dashboard", label: "Dashboard" },
   { link: "/help", label: "Help" },
   { link: "/contact-us", label: "Contact Us" },
+];
+
+// Smart Labeler Local: the help and contact pages are online; settings are local.
+const localLinks = [
+  { link: "/", label: "Home" },
+  { link: "/dashboard", label: "Dashboard" },
+  { link: "/settings", label: "Settings" },
 ];
 
 function AccessKeyModal({ opened, onClose }: { opened: boolean; onClose: () => void }) {
@@ -44,7 +51,9 @@ function AccessKeyModal({ opened, onClose }: { opened: boolean; onClose: () => v
         body: JSON.stringify({ data: { "HF_TOKEN": token.trim() } }),
       });
       if (res.ok) {
-        setStatus({ type: "success", message: "Hugging Face token saved to Tapis key vault successfully." });
+        setStatus({ type: "success", message: isLocalMode()
+          ? "Hugging Face token saved on this computer."
+          : "Hugging Face token saved to Tapis key vault successfully." });
         setToken("");
       } else {
         const err = await res.json().catch(() => ({}));
@@ -96,7 +105,9 @@ function AccessKeyModal({ opened, onClose }: { opened: boolean; onClose: () => v
     >
       <Stack gap="md">
         <Text size="sm" c="dimmed">
-          Enter your Hugging Face access token. It will be stored securely in the Tapis key vault and used for model downloads.
+          {isLocalMode()
+            ? "Enter your Hugging Face access token. It is kept on this computer (in the system keychain when there is one) and used to download the SAM3 model."
+            : "Enter your Hugging Face access token. It will be stored securely in the Tapis key vault and used for model downloads."}
         </Text>
 
         <TextInput
@@ -155,7 +166,7 @@ export function HeaderSimple({
   const { annotatorType } = useAppConfig();
   const title = getAppTitle(annotatorType);
 
-  const items = links.map((link) => (
+  const items = (isLocalMode() ? localLinks : links).map((link) => (
     <NavLink
       to={link.link}
       key={link.label}
