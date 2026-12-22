@@ -317,6 +317,13 @@ export const segmentationEngine: CanvasEngine<SegmentationAnnotation> = {
          .finally(() => ctx.setIsSam3Loading(false));
    },
 
+   fromDetections(detections, label) {
+      const stamp = Date.now();
+      return detections
+         .map((m, i) => ({ id: `${stamp}-${i}`, points: extractPoints(m), label: label || m.label, score: m.confidence }))
+         .filter((a) => a.points.length >= 3);
+   },
+
    runSam3Exemplar(box, ctx) {
       ctx.setIsSam3Loading(true);
       ctx.sam3Client
