@@ -224,6 +224,7 @@ def getpipes():
             "name": p["name"],
             "description": p["description"],
             "slurmaccount": p["slurmaccount"],
+            "reservation": p.get("reservation") or "",
             "is_demo": p["pipelineuser"] == 0,
             "type": p.get("type", "DETECTION"),
         }
@@ -244,6 +245,7 @@ def getpipe(path: PipePath):
         "name": p["name"],
         "description": p["description"],
         "slurmaccount": p["slurmaccount"],
+        "reservation": p.get("reservation") or "",
         "is_demo": p["pipelineuser"] == 0,
         "type": p.get("type", "DETECTION"),
     })

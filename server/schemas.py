@@ -67,6 +67,7 @@ class PipelineCreate(BaseModel):
     name: str
     description: str = ""
     slurmaccount: str = ""
+    reservation: str = Field("", pattern=r"^[A-Za-z0-9_.\-]*$", description="Slurm reservation (--reservation); empty for none")
     type: str = "DETECTION"
 
     model_config = ConfigDict(extra="ignore")
@@ -76,6 +77,7 @@ class PipelineUpdate(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
     slurmaccount: Optional[str] = None
+    reservation: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_.\-]*$", description="Slurm reservation (--reservation); empty for none")
     type: Optional[str] = None
 
     model_config = ConfigDict(extra="ignore")
@@ -86,6 +88,7 @@ class PipelineOut(BaseModel):
     name: str
     description: str
     slurmaccount: str
+    reservation: str
     is_demo: bool
     type: str
 

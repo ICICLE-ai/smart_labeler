@@ -310,6 +310,8 @@ execute_query(
 # Migrations for existing databases
 add_column("pipeline", "description", "TEXT DEFAULT ''")
 add_column("pipeline", "type", "TEXT DEFAULT 'DETECTION'")
+# Optional Slurm reservation (--reservation) applied to every Tapis job of the pipeline.
+add_column("pipeline", "reservation", "TEXT DEFAULT ''")
 postgres_only("ALTER TABLE pipeline DROP CONSTRAINT IF EXISTS pipeline_pipelineuser_fkey")
 postgres_only("ALTER TABLE pipeline DROP COLUMN IF EXISTS metadata")
 postgres_only("ALTER TABLE object_detection DROP COLUMN IF EXISTS percentcomplete")
@@ -444,8 +446,8 @@ def create_pipeline(user, data):
         data = json.loads(data)
     userid = username_to_uid(user)
     rows = execute_query(
-        "INSERT INTO pipeline (name, pipelineuser, slurmaccount, type, description) VALUES (%s, %s, %s, %s, %s)",
-        (data["name"], userid, data.get("slurmaccount", ""), data["type"], data.get("description", "")),
+        "INSERT INTO pipeline (name, pipelineuser, slurmaccount, reservation, type, description) VALUES (%s, %s, %s, %s, %s, %s)",
+        (data["name"], userid, data.get("slurmaccount", ""), data.get("reservation", ""), data["type"], data.get("description", "")),
     )
     pipeid = rows
     print(f"created pipeline with id: {pipeid}")
@@ -467,7 +469,7 @@ def update_pipeline(pipeline_id, user, data):
     update_fields = []
     values = []
     for key, value in data.items():
-        if key in ["name", "slurmaccount", "type", "description"]:
+        if key in ["name", "slurmaccount", "reservation", "type", "description"]:
             update_fields.append(f"{key} = %s")
             values.append(value)
     if not update_fields:
@@ -687,6 +689,13 @@ def get_slurmaccount(digid):
         "SELECT slurmaccount FROM pipeline WHERE pipelineid = %s", (digid,)
     )
     return rows[0]["slurmaccount"]
+
+
+def get_reservation(digid):
+    rows = execute_query(
+        "SELECT reservation FROM pipeline WHERE pipelineid = %s", (digid,)
+    )
+    return (rows[0]["reservation"] or "").strip() if rows else ""
 
 
 def get_username_from_pipelineid(pipeline_id):

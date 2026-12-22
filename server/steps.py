@@ -23,6 +23,15 @@ HPC_CORES_PER_NODE = os.getenv("HPC_CORES_PER_NODE", 8)
 HPC_NUMBER_OF_NODES = os.getenv("HPC_NUMBER_OF_NODES", 1)
 
 
+def slurm_scheduler_options(digid):
+    """-A <account>, plus --reservation=<code> when the pipeline has one."""
+    opts = [{"name": "slurm account", "arg": f"-A {get_slurmaccount(digid)}"}]
+    reservation = get_reservation(digid)
+    if reservation:
+        opts.append({"name": "slurm reservation", "arg": f"--reservation={reservation}"})
+    return opts
+
+
 def job_name(body, fallback):
     """
     The Tapis job name.
@@ -97,7 +106,7 @@ class ObjectDetectionClassSupports:
                 ],
                 "schedulerOptions": [
                     {"arg": "-G 1", "name": "gpu_per_node"},
-                    {"name": "slurm account", "arg": f"-A {get_slurmaccount(digid)}"},
+                    *slurm_scheduler_options(digid),
                     {"name": "job name", "arg": "--job-name=object-detector"},
                 ],
                 "containerArgs": [
@@ -195,7 +204,7 @@ class ObjectDetection:
                 ],
                 "schedulerOptions": [
                     {"arg": "-G 1", "name": "gpu_per_node"},
-                    {"name": "slurm account", "arg": f"-A {get_slurmaccount(digid)}"},
+                    *slurm_scheduler_options(digid),
                     {"name": "job name", "arg": "--job-name=object-detector"},
                 ],
                 "containerArgs": [
@@ -286,7 +295,7 @@ class ObjectClassification:
                     {"name": "similarity t value", "arg": f"{body['similarityThreshold']}"},
                 ],
                 "schedulerOptions": [
-                    {"name": "slurm account", "arg": f"-A {get_slurmaccount(digid)}"},
+                    *slurm_scheduler_options(digid),
                     {"name": "job name", "arg": "--job-name=object-detector"},
                 ],
                 "containerArgs": [
@@ -357,7 +366,7 @@ def _protorcd_job(digid, body, *, app, name, description, mounts, app_args):
             "appArgs": [{"name": f"arg {i}", "arg": str(a)} for i, a in enumerate(app_args)],
             "schedulerOptions": [
                 {"arg": "-G 1", "name": "gpu_per_node"},
-                {"name": "slurm account", "arg": f"-A {get_slurmaccount(digid)}"},
+                *slurm_scheduler_options(digid),
                 {"name": "job name", "arg": "--job-name=protorcd"},
             ],
             "containerArgs": [
