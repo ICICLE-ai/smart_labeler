@@ -38,6 +38,7 @@ type Pipeline = {
   name?: string;
   description?: string;
   slurm_account?: string;
+  reservation?: string;
   is_demo?: boolean;
   type?: string;
 };
@@ -112,12 +113,14 @@ export default function DashBoardPage() {
   const [createName, setCreateName] = useState("");
   const [createDesc, setCreateDesc] = useState("");
   const [createSlurm, setCreateSlurm] = useState(COMMUNITY_SLURM_ACCOUNT);
+  const [createReservation, setCreateReservation] = useState("");
   const [createType, setCreateType] = useState<TYPE>(TYPE.DETECTION);
   const [creating, setCreating] = useState(false);
 
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameName, setRenameName] = useState("");
   const [renameSlurm, setRenameSlurm] = useState("");
+  const [renameReservation, setRenameReservation] = useState("");
   const [renameDesc, setRenameDesc] = useState("");
   const [renaming, setRenaming] = useState(false);
 
@@ -222,6 +225,7 @@ export default function DashBoardPage() {
     setCreateName("");
     setCreateDesc("");
     setCreateSlurm(COMMUNITY_SLURM_ACCOUNT);
+    setCreateReservation("");
     setCreateType(activeType ?? TYPE.DETECTION);
     setCreateOpen(true);
   };
@@ -234,6 +238,7 @@ export default function DashBoardPage() {
       const res = await SubmitData(`/pipe/create`, {
         name: createName.trim(),
         slurmaccount: local ? "" : createSlurm.trim() || COMMUNITY_SLURM_ACCOUNT,
+        reservation: local ? "" : createReservation.trim(),
         description: createDesc.trim(),
         type: createType,
       }, token);
@@ -253,6 +258,7 @@ export default function DashBoardPage() {
     setRenameId(p.pid);
     setRenameName(p.name ?? "");
     setRenameSlurm(p.slurm_account || COMMUNITY_SLURM_ACCOUNT);
+    setRenameReservation(p.reservation ?? "");
     setRenameDesc(p.description ?? "");
   };
 
@@ -263,6 +269,7 @@ export default function DashBoardPage() {
       await SubmitData(`/pipe/update/${pid}`, {
         name: renameName.trim(),
         slurmaccount: renameSlurm.trim(),
+        reservation: renameReservation.trim(),
         description: renameDesc.trim(),
       }, token, "PUT");
     } finally {
@@ -745,6 +752,13 @@ export default function DashBoardPage() {
                 </Text>
               </Alert>
             )}
+            <TextInput
+              label="Reservation Code"
+              placeholder="Optional"
+              value={createReservation}
+              onChange={(e) => setCreateReservation(e.currentTarget.value)}
+              description="If set, every compute job for this pipeline is submitted with --reservation."
+            />
             </>}
             {isSegmentationFamily ? (
               // Asked as a medium rather than a "pipeline type": the choice the
@@ -843,6 +857,15 @@ export default function DashBoardPage() {
                 placeholder="e.g. PAS1234"
                 value={renameSlurm}
                 onChange={(e) => setRenameSlurm(e.currentTarget.value)}
+              />
+            )}
+            {!local && (
+              <TextInput
+                label="Reservation Code"
+                placeholder="Optional"
+                value={renameReservation}
+                onChange={(e) => setRenameReservation(e.currentTarget.value)}
+                description="Leave empty to submit jobs without a reservation."
               />
             )}
             <Textarea
