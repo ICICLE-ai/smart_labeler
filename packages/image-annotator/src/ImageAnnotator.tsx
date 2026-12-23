@@ -7,6 +7,8 @@ import {
    type Annotation,
    type SegmentationAnnotation,
    type CanvasEngine,
+   type Insid3Client,
+   createFetchInsid3Client,
 } from "@icicle-ai/image-annotation-canvas";
 import { AnnotationDetails, type DetailsVariant } from "@icicle-ai/annotation-details";
 import {
@@ -46,6 +48,7 @@ import {
    fetchAnnotationFileText,
    saveAnnotationFile,
    type SaveAnnotationResult,
+   fetchInsid3ProxyUrl,
 } from "./backendClient";
 
 /**
@@ -276,6 +279,17 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({ pipeid, tapisTok
    // ── Pipeline meta ──
    const [pipelineType, setPipelineType] = useState<string | null>(null);
    const isSegmentation = pipelineType === SEGMENTATION_TYPE;
+
+   // INSID3 is offered in the AI-assisted annotation dialog only when this
+   // backend has it configured and the service answers.
+   const [insid3Client, setInsid3Client] = useState<Insid3Client | undefined>(undefined);
+   useEffect(() => {
+      let live = true;
+      fetchInsid3ProxyUrl(tapisToken).then((url) => {
+         if (live) setInsid3Client(url ? createFetchInsid3Client(url, tapisToken) : undefined);
+      });
+      return () => { live = false; };
+   }, [tapisToken]);
 
    // ── Shared state ──
    const [selectedFile, setSelectedFile] = useState<any | null>(null);
@@ -1230,6 +1244,7 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({ pipeid, tapisTok
                      onImageLoaded={handleImageLoaded}
                      tapisToken={tapisToken}
                      sam3Endpoint={sam3Endpoint}
+                     insid3Client={insid3Client}
                      defaultLabel={activeDrawLabel ?? undefined}
                      focusRequest={focusRequest}
                   />

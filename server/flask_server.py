@@ -9,6 +9,8 @@ import base64
 import re
 import secrets
 
+import requests
+
 import numpy as np
 import cv2
 
@@ -159,6 +161,19 @@ protorcd_blp = APIBlueprint("protorcd", __name__, url_prefix="/protorcd",
                                 "human-in-the-loop triage session, then review in the annotator"))],
                             abp_security=_auth_sec)
 
+
+# INSID3 (in-context segmentation). The browser never sees the service's API key:
+# requests go through this server, which checks the Tapis login, adds the key and
+# forwards the user's Tapis token so INSID3 can read the image from Tapis itself.
+INSID3_ENDPOINT = os.getenv("INSID3_ENDPOINT", "").rstrip("/")
+INSID3_API_KEY = os.getenv("INSID3_API_KEY", "")
+INSID3_TIMEOUT_SECONDS = float(os.getenv("INSID3_TIMEOUT_SECONDS", "300"))
+
+insid3_blp = APIBlueprint("insid3", __name__, url_prefix="/insid3",
+                          abp_tags=[Tag(name="INSID3", description=(
+                              "Reference-guided segmentation: objects drawn or labelled on an "
+                              "image find the others like them on the same image"))],
+                          abp_security=_auth_sec)
 
 # ── Auth endpoints ────────────────────────────────────────────────────────────
 @auth_blp.get("/tapisui-entry", doc_ui=True, summary="TapisUI iframe entry (deprecated)")
@@ -1394,6 +1409,70 @@ def protorcd_review(path: PipeIdPath, body: ProtoRCDReviewRequest):
     return jsonify(review), 201
 
 
+# ── INSID3 ────────────────────────────────────────────────────────────────────
+@insid3_blp.errorhandler(HTTPException)
+def _insid3_http_error(e):
+    # JSON with `detail`, the key the canvas shows when a prediction fails.
+    return jsonify({"status": "error", "detail": e.description}), e.code
+
+
+def _insid3_unavailable():
+    return jsonify({"status": "not_configured",
+                    "detail": "INSID3 is not configured on this server (INSID3_ENDPOINT is unset)."}), 503
+
+
+def _upstream_detail(resp):
+    try:
+        return resp.json().get("detail")
+    except (ValueError, AttributeError):
+        return None
+
+
+@insid3_blp.get("/health", summary="Whether the INSID3 service is configured and ready")
+def insid3_health():
+    getAuth(request)
+    if not INSID3_ENDPOINT:
+        return _insid3_unavailable()
+    try:
+        upstream = requests.get(f"{INSID3_ENDPOINT}/health/ready", timeout=15)
+    except requests.RequestException as exc:
+        return jsonify({"status": "unreachable", "detail": f"INSID3 service is unreachable: {exc}"}), 502
+    try:
+        payload = upstream.json()
+    except ValueError:
+        payload = {"status": "unavailable", "detail": upstream.text[:500]}
+    return jsonify(payload), upstream.status_code
+
+
+@insid3_blp.post("/predict_reference",
+                 summary="Segment objects like the given references (proxied to INSID3 /predict_reference)")
+def insid3_predict_reference():
+    """Body is INSID3's ReferenceSegmentationRequest, passed through unchanged; the
+    response is INSID3's SAM3-style SegmentationResponse."""
+    token, _username = getAuth(request)
+    if not INSID3_ENDPOINT:
+        return _insid3_unavailable()
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        abort(400, description="Expected a JSON object")
+    headers = {"token": token}
+    if INSID3_API_KEY:
+        headers["X-INSID3-Key"] = INSID3_API_KEY
+    try:
+        upstream = requests.post(f"{INSID3_ENDPOINT}/predict_reference", json=body,
+                                 headers=headers, timeout=INSID3_TIMEOUT_SECONDS)
+    except requests.Timeout:
+        abort(504, description="INSID3 took too long to answer")
+    except requests.RequestException as exc:
+        abort(502, description=f"INSID3 service is unreachable: {exc}")
+    if upstream.status_code == 401 and _upstream_detail(upstream) == "Invalid INSID3 service key":
+        # This server's key, not the user, was refused (a bad Tapis token is
+        # also a 401, and passes through): say so rather than suggest logging in.
+        abort(502, description="INSID3 refused this server's API key; check INSID3_API_KEY")
+    return Response(upstream.content, status=upstream.status_code,
+                    content_type=upstream.headers.get("Content-Type", "application/json"))
+
+
 # ── Register blueprints ───────────────────────────────────────────────────────
 if not IS_LOCAL:
     # Tapis login, the legacy Tapis-only detection pipeline and PATRA have no
@@ -1401,6 +1480,8 @@ if not IS_LOCAL:
     app.register_api(auth_blp)
     app.register_api(od_blp)
     app.register_api(patra_blp)
+    # INSID3 reads images from Tapis with the user's token.
+    app.register_api(insid3_blp)
 app.register_api(pipes_blp)
 app.register_api(annot_blp)
 app.register_api(files_blp)

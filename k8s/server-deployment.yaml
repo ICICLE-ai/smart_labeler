@@ -22,6 +22,9 @@ data:
   COOKIE_SECURE: "true"
 
   SAM3_ENDPOINT: "https://sam3-sailab.nrp-nautilus.io"
+  # INSID3 reference-guided segmentation, reached through this server's /insid3
+  # proxy (the browser never sees INSID3_API_KEY). Leave empty to hide INSID3.
+  INSID3_ENDPOINT: "https://insid3-sailab.nrp-nautilus.io"
   TAPIS_BASE_URL: "https://icicleai.tapis.io"
   PATRA_BASE_NEW: "https://patrabackend.pods.icicleai.tapis.io"
 
@@ -64,6 +67,8 @@ stringData:
   # The triage service's TRIAGE_API_TOKEN. Stays on this server: browsers only
   # ever get a per-session token.
   TRIAGE_API_TOKEN: ""
+  # The INSID3 service's X-INSID3-Key (its INSID3_API_KEY). Stays on this server.
+  INSID3_API_KEY: ""
 
 ---
 # ── Flask Server Deployment ───────────────────────────────────────────────────

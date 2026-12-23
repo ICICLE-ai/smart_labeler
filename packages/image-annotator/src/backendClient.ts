@@ -208,3 +208,17 @@ async function readErrorDetail(response: Response): Promise<string | undefined> 
       return undefined;
    }
 }
+
+/**
+ * Base URL of this backend's INSID3 proxy when INSID3 is configured and ready,
+ * otherwise null (local mode, no INSID3_ENDPOINT, or the service is down). The
+ * proxy holds INSID3's API key, so the browser never calls the service directly.
+ */
+export async function fetchInsid3ProxyUrl(token: string): Promise<string | null> {
+   try {
+      const res = await fetch(`${_apiBaseUrl}/insid3/health`, { headers: { "Tapis-Token": token } });
+      return res.ok ? `${_apiBaseUrl}/insid3` : null;
+   } catch {
+      return null;
+   }
+}

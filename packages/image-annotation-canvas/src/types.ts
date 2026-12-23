@@ -13,6 +13,8 @@ export enum CanvasMode {
    SAM3_CLICK = "SAM3_CLICK",
    SAM3_TEXT = "SAM3_TEXT",
    SAM3_EXEMPLAR = "SAM3_EXEMPLAR",
+   /** Drawing an exemplar for INSID3; same interaction as SAM3_EXEMPLAR. */
+   INSID3_EXEMPLAR = "INSID3_EXEMPLAR",
 }
 
 // ---------------------------------------------------------------------------
@@ -77,7 +79,9 @@ export interface ExemplarPayload {
  * their own backend proxy).
  */
 /** Which tool produced annotations handed to `onAddition`. */
-export type AdditionSource = "manual" | "sam3-click" | "sam3-text" | "sam3-exemplar";
+export type AdditionSource =
+   | "manual" | "sam3-click" | "sam3-text" | "sam3-exemplar"
+   | "insid3-exemplar" | "insid3-annotations";
 
 export interface Sam3Client {
    predict: (payload: Record<string, unknown>, token: string) => Promise<any>;
@@ -87,6 +91,110 @@ export interface Sam3Client {
     * it, and the exemplar mode is left out of the SAM3 dialog.
     */
    predictExemplar?: (payload: ExemplarPayload, token: string) => Promise<any>;
+}
+
+// ---------------------------------------------------------------------------
+// INSID3 – reference-guided segmentation. References are objects on the image
+// being annotated; INSID3 finds the others like them on that same image.
+// ---------------------------------------------------------------------------
+
+/** One label's reference objects, drawn on the target image itself. */
+export interface Insid3Reference {
+   label: string;
+   /** `[x1, y1, x2, y2]` per object. */
+   boxes: number[][];
+   /** Outline per box as `[[x, y], ...]`, or null for a plain box. Omit when all null. */
+   polygons?: (number[][] | null)[];
+}
+
+/** Body of INSID3's `POST /predict_reference`. */
+export interface Insid3ReferencePayload {
+   image_id: string;
+   pipe_id: string;
+   system_id: string;
+   image_path: string;
+   references: Insid3Reference[];
+   reference_box_masks: "sam3" | "box";
+   min_area: number;
+   is_sahi: boolean;
+   tile_size?: number;
+   overlap_ratio: number;
+   nms_iou: number;
+   class_agnostic_nms: boolean;
+   max_shots: number;
+   include_segmentation: boolean;
+   // Tuning: omitted fields use the INSID3 deployment's defaults.
+   image_size?: number;
+   tau?: number;
+   merge_threshold?: number;
+   mask_refiner?: "bilinear" | "crf";
+   crf_size?: number;
+}
+
+/** One object in INSID3's SAM3-style response. `confidence` is a 0–1 similarity, not a probability. */
+export interface Insid3Detection {
+   x_min: number;
+   y_min: number;
+   x_max: number;
+   y_max: number;
+   confidence: number;
+   label: string;
+   segmentation?: number[][];
+}
+
+export interface Insid3Client {
+   predictReference: (payload: Insid3ReferencePayload) => Promise<{ bboxes?: Insid3Detection[]; warnings?: string[] }>;
+}
+
+/**
+ * - `exemplar`: draw one box or mask on the image; finds the objects like it.
+ * - `annotations`: the objects already annotated on the image are the references.
+ */
+export type Insid3Mode = "exemplar" | "annotations";
+
+/**
+ * INSID3's zero-shot annotation settings beyond the basics. The tuning fields
+ * (image size to CRF size) are optional: left unset, the service uses its own
+ * deployment defaults, so the dialog never pins a value nobody chose.
+ */
+export interface Insid3Advanced {
+   /** Square resolution INSID3 runs at; a multiple of 16. */
+   imageSize?: number;
+   /** Clustering threshold; lower splits objects finer. */
+   tau?: number;
+   /** Higher keeps fewer, stronger matches. */
+   mergeThreshold?: number;
+   /** `crf` snaps mask borders to image edges (slower). */
+   maskRefiner?: "bilinear" | "crf";
+   crfSize?: number;
+   /** How a box example becomes a mask: SAM3 traces the object, or the filled box. */
+   referenceBoxMasks: "sam3" | "box";
+   maxShots: number;
+   /** Overlap between SAHI tiles. */
+   overlapRatio: number;
+   /** Overlap at which detections from neighbouring tiles merge. */
+   nmsIou: number;
+   classAgnosticNms: boolean;
+}
+
+/** The request model's own defaults; the tuning fields stay unset. */
+export const INSID3_ADVANCED_DEFAULTS: Insid3Advanced = {
+   referenceBoxMasks: "sam3",
+   maxShots: 16,
+   overlapRatio: 0.2,
+   nmsIou: 0.5,
+   classAgnosticNms: false,
+};
+
+export interface Insid3Config {
+   mode: Insid3Mode;
+   /** Exemplar: label for the results. Annotations: only use this label (blank = every label). */
+   label: string;
+   exemplarShape: ExemplarShape;
+   minArea: number;
+   isSahi: boolean;
+   tileSize: number;
+   advanced: Insid3Advanced;
 }
 
 // ---------------------------------------------------------------------------
@@ -175,6 +283,9 @@ export interface CanvasEngine<T extends BaseAnnotation> {
 
    /** SAM3 exemplar prediction (imperative, no mouse event). */
    runSam3Exemplar?: (box: ExemplarBox, ctx: EngineContext<T>) => void;
+
+   /** Turns INSID3 (or any SAM3-style) detections into this engine's annotations. */
+   fromDetections?: (detections: Insid3Detection[], label?: string) => T[];
 
    /** Enter key while in DRAWING mode (e.g. close a polygon). */
    onDrawingEnterKey?: (ctx: EngineContext<T>) => void;

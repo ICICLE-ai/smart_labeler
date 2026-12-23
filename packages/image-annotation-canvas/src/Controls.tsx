@@ -6,11 +6,24 @@ import CropSquareIcon from '@mui/icons-material/CropSquare';
 import SsidChartIcon from '@mui/icons-material/SsidChart';
 import ImageIcon from '@mui/icons-material/Image';
 import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
-import { Box, Button, ButtonGroup, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, MenuItem, Switch, TextField, Tooltip, Typography } from "@mui/material";
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import { Accordion, AccordionDetails, AccordionSummary, Box, Button, ButtonGroup, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, MenuItem, Switch, TextField, Tooltip, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { useControls } from "react-zoom-pan-pinch";
 import { SAM3_MODES } from "./utils";
-import type { ExemplarShape } from "./types";
+import { INSID3_ADVANCED_DEFAULTS, type ExemplarShape, type Insid3Advanced, type Insid3Config, type Insid3Mode } from "./types";
+
+/** A number field's text as an optional number: blank means "use the service default". */
+const optionalNumber = (text: string): number | undefined => (text.trim() === "" ? undefined : Number(text));
+
+/**
+ * INSID3 runs at a multiple of 16 (its patch size), so round to one. No upper
+ * cap here: what fits depends on the GPU the service landed on, and INSID3
+ * answers a size that does not fit with the largest size to try instead.
+ */
+const toImageSize = (n?: number) => (n && n > 0 ? Math.max(16, Math.round(n / 16) * 16) : undefined);
+
+type AssistModel = "sam3" | "insid3";
 
 /**
  * The mutually exclusive canvas tools this toolbar owns.
@@ -38,6 +51,10 @@ const Controls = (props: {
    /** A drawn exemplar is waiting to be submitted. */
    hasPendingExemplar?: boolean;
    onSubmitExemplar?: () => void;
+   /** Offers INSID3 as the model in the AI-assisted annotation dialog. */
+   isInsid3Available?: boolean;
+   /** Starts INSID3 with the chosen settings, or stops it with null. */
+   handleInsid3?: (config: Insid3Config | null) => void;
    onResetAllControls?: () => void;
    lineWidth?: number;
    onLineWidthChange?: (width: number) => void;
@@ -72,6 +89,17 @@ const Controls = (props: {
    const [isSAHIenabled, setIsSAHIenabled] = useState(false);
    const [detectionConfidence, setDetectionConfidence] = useState<number>(0.3);
    const [maskPrecision, setMaskPrecision] = useState<number>(0.3);
+   const [model, setModel] = useState<AssistModel>("sam3");
+   const [insid3Mode, setInsid3Mode] = useState<Insid3Mode>("exemplar");
+   const [minArea, setMinArea] = useState<number>(64);
+   const [advanced, setAdvanced] = useState<Insid3Advanced>(INSID3_ADVANCED_DEFAULTS);
+   const setAdv = (patch: Partial<Insid3Advanced>) => setAdvanced((prev) => ({ ...prev, ...patch }));
+   const isInsid3 = model === "insid3" && Boolean(props.isInsid3Available);
+
+   const stopAssist = () => {
+      props.handleSAM3BoxPrediction?.("", false);
+      props.handleInsid3?.(null);
+   };
 
    // Skips the very first run so mounting does not re-assert a mode the parent
    // already holds.
@@ -97,7 +125,7 @@ const Controls = (props: {
       setPatchSize(640);
       setDetectionConfidence(0.3);
       setMaskPrecision(0.3);
-      props.handleSAM3BoxPrediction?.("", false);
+      stopAssist();
    };
 
    // Listen for reset signal from parent
@@ -165,7 +193,7 @@ const Controls = (props: {
                onClick={() => {
                   // Leaving SAM3 has to be announced separately: it carries config
                   // the tool channel does not.
-                  if (isSAM3) props.handleSAM3BoxPrediction?.("", false);
+                  if (isSAM3) stopAssist();
                   setTool((prev) => (prev === "draw" ? "none" : "draw"));
                }}
             >
@@ -183,7 +211,7 @@ const Controls = (props: {
             <Tooltip
                title="Edit Box"
                onClick={() => {
-                  if (isSAM3) props.handleSAM3BoxPrediction?.("", false);
+                  if (isSAM3) stopAssist();
                   setTool((prev) => (prev === "edit" ? "none" : "edit"));
                }}
             >
@@ -255,7 +283,7 @@ const Controls = (props: {
             </Tooltip>
             <Divider orientation="vertical" flexItem />
             <Tooltip
-               title="SAM3 Segmentation Assisted Annotation"
+               title={props.isInsid3Available ? "AI Assisted Annotation (SAM3 / INSID3)" : "SAM3 Segmentation Assisted Annotation"}
             >
                <>
                   <IconButton
@@ -305,8 +333,230 @@ const Controls = (props: {
             // would also press the button and reopen this dialog.
             disableRestoreFocus
          >
-            <DialogTitle sx={{ fontFamily: "system-ui" }}>Segmentation Assisted Annotation (SAM3)</DialogTitle>
+            <DialogTitle sx={{ fontFamily: "system-ui" }}>
+               Segmentation Assisted Annotation ({isInsid3 ? "INSID3" : "SAM3"})
+            </DialogTitle>
             <DialogContent>
+               {props.isInsid3Available && (
+                  <TextField
+                     select
+                     fullWidth
+                     label="Model"
+                     value={model}
+                     onChange={(e) => setModel(e.target.value as AssistModel)}
+                     variant="filled"
+                     sx={{ mb: 2 }}
+                  >
+                     <MenuItem value="sam3">SAM3</MenuItem>
+                     <MenuItem value="insid3">INSID3 (reference-guided)</MenuItem>
+                  </TextField>
+               )}
+               {isInsid3 ? (
+                  <>
+                     <TextField
+                        select
+                        fullWidth
+                        label="Mode"
+                        value={insid3Mode}
+                        onChange={(e) => setInsid3Mode(e.target.value as Insid3Mode)}
+                        variant="filled"
+                        helperText={insid3Mode === "exemplar"
+                           ? "Draw one example on this image, then choose Find similar."
+                           : "The objects already annotated on this image are the examples. More examples per label work better."}
+                        sx={{ mb: 2 }}
+                     >
+                        <MenuItem value="exemplar">Exemplar</MenuItem>
+                        <MenuItem value="annotations">Annotated objects on this image</MenuItem>
+                     </TextField>
+                     {insid3Mode === "exemplar" && (
+                        <TextField
+                           select
+                           fullWidth
+                           label="Draw exemplar as"
+                           value={exemplarShape}
+                           onChange={(e) => setExemplarShape(e.target.value as ExemplarShape)}
+                           variant="filled"
+                           helperText="A mask is used as drawn; a box is turned into a mask of the object inside it."
+                           sx={{ mb: 2 }}
+                        >
+                           <MenuItem value="box">Box</MenuItem>
+                           <MenuItem value="mask">Mask</MenuItem>
+                        </TextField>
+                     )}
+                     <TextField
+                        variant="filled"
+                        autoFocus
+                        fullWidth
+                        label={insid3Mode === "exemplar" ? "Label" : "Only this label (optional)"}
+                        value={labelValue}
+                        onChange={(e) => setLabelValue(e.target.value)}
+                        placeholder={insid3Mode === "exemplar" ? "e.g., person, cat" : "Leave blank to use every label"}
+                     />
+                     <TextField
+                        variant="filled"
+                        fullWidth
+                        label="Minimum object area (pixels)"
+                        type="number"
+                        value={minArea}
+                        onChange={(e) => setMinArea(Math.max(0, Number(e.target.value)))}
+                        helperText="Objects smaller than this are dropped."
+                        sx={{ mt: 2 }}
+                     />
+                     <Box sx={{ mt: 2, mb: 1 }}>
+                        <Typography variant="body2" sx={{ mb: 0.5 }}>Enable SAHI</Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>
+                           Tiles the image before inference, which helps with small or densely packed objects in large images.
+                        </Typography>
+                        <Button
+                           variant={isSAHIenabled ? "contained" : "outlined"}
+                           onClick={() => setIsSAHIenabled(!isSAHIenabled)}
+                           fullWidth
+                        >
+                           {isSAHIenabled ? "SAHI Enabled" : "SAHI Disabled"}
+                        </Button>
+                     </Box>
+                     {isSAHIenabled && (
+                        <TextField
+                           variant="filled"
+                           fullWidth
+                           label="Tile size (pixels)"
+                           type="number"
+                           value={patchSize}
+                           onChange={(e) => setPatchSize(Math.max(0, Number(e.target.value)))}
+                           sx={{ mt: 1 }}
+                        />
+                     )}
+                     {isSAHIenabled && (
+                        <TextField
+                           variant="filled"
+                           fullWidth
+                           label="Tile overlap (0–0.9)"
+                           type="number"
+                           value={advanced.overlapRatio}
+                           onChange={(e) => setAdv({ overlapRatio: Math.min(0.9, Math.max(0, Number(e.target.value))) })}
+                           inputProps={{ min: 0, max: 0.9, step: 0.05 }}
+                           sx={{ mt: 1 }}
+                        />
+                     )}
+                     <Accordion disableGutters elevation={0} sx={{ mt: 2, border: "1px solid", borderColor: "divider", "&:before": { display: "none" } }}>
+                        <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                           <Typography variant="body2">Advanced</Typography>
+                        </AccordionSummary>
+                        <AccordionDetails>
+                           <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>
+                              Blank fields use the INSID3 service's own defaults.
+                           </Typography>
+                           <TextField
+                              variant="filled"
+                              fullWidth
+                              label="Image size (pixels)"
+                              type="number"
+                              value={advanced.imageSize ?? ""}
+                              onChange={(e) => setAdv({ imageSize: optionalNumber(e.target.value) })}
+                              placeholder="Service default"
+                              helperText="Resolution INSID3 runs at, rounded to a multiple of 16. Larger (e.g. 1024) finds small objects better but is slower and needs more GPU memory; if the GPU cannot fit it, INSID3 says which size to use."
+                              inputProps={{ min: 16, step: 16 }}
+                           />
+                           <TextField
+                              variant="filled"
+                              fullWidth
+                              label="Tau (clustering threshold, 0–1)"
+                              type="number"
+                              value={advanced.tau ?? ""}
+                              onChange={(e) => setAdv({ tau: optionalNumber(e.target.value) })}
+                              placeholder="Service default"
+                              helperText="Lower splits objects into finer pieces; raise it if objects come back in fragments."
+                              inputProps={{ min: 0.01, max: 1, step: 0.05 }}
+                              sx={{ mt: 2 }}
+                           />
+                           <TextField
+                              variant="filled"
+                              fullWidth
+                              label="Merge threshold (0–1)"
+                              type="number"
+                              value={advanced.mergeThreshold ?? ""}
+                              onChange={(e) => setAdv({ mergeThreshold: optionalNumber(e.target.value) })}
+                              placeholder="Service default"
+                              helperText="Higher keeps fewer, stronger matches; lower finds more, with more false matches."
+                              inputProps={{ min: 0, max: 1, step: 0.05 }}
+                              sx={{ mt: 2 }}
+                           />
+                           <TextField
+                              select
+                              fullWidth
+                              label="Mask refinement"
+                              value={advanced.maskRefiner ?? ""}
+                              onChange={(e) => setAdv({ maskRefiner: (e.target.value || undefined) as Insid3Advanced["maskRefiner"] })}
+                              variant="filled"
+                              helperText="CRF snaps mask edges to image edges; slower."
+                              sx={{ mt: 2 }}
+                           >
+                              <MenuItem value="">Service default</MenuItem>
+                              <MenuItem value="bilinear">Bilinear (fast)</MenuItem>
+                              <MenuItem value="crf">CRF (sharper edges)</MenuItem>
+                           </TextField>
+                           {advanced.maskRefiner === "crf" && (
+                              <TextField
+                                 variant="filled"
+                                 fullWidth
+                                 label="CRF size (pixels)"
+                                 type="number"
+                                 value={advanced.crfSize ?? ""}
+                                 onChange={(e) => setAdv({ crfSize: optionalNumber(e.target.value) })}
+                                 placeholder="Service default"
+                                 helperText="Resolution the CRF refines at."
+                                 sx={{ mt: 2 }}
+                              />
+                           )}
+                           <TextField
+                              select
+                              fullWidth
+                              label="Box examples become"
+                              value={advanced.referenceBoxMasks}
+                              onChange={(e) => setAdv({ referenceBoxMasks: e.target.value as Insid3Advanced["referenceBoxMasks"] })}
+                              variant="filled"
+                              helperText="How a box example is turned into a mask. 'Whole box' helps when SAM3 outlines only part of the object."
+                              sx={{ mt: 2 }}
+                           >
+                              <MenuItem value="sam3">The object, traced by SAM3</MenuItem>
+                              <MenuItem value="box">The whole box</MenuItem>
+                           </TextField>
+                           <TextField
+                              variant="filled"
+                              fullWidth
+                              label="Max examples per label"
+                              type="number"
+                              value={advanced.maxShots}
+                              onChange={(e) => setAdv({ maxShots: Math.max(1, Math.round(Number(e.target.value)) || 1) })}
+                              helperText="Beyond this many, examples are sampled evenly."
+                              inputProps={{ min: 1, step: 1 }}
+                              sx={{ mt: 2 }}
+                           />
+                           <TextField
+                              variant="filled"
+                              fullWidth
+                              label="Merge overlap (NMS IoU, 0–1)"
+                              type="number"
+                              value={advanced.nmsIou}
+                              onChange={(e) => setAdv({ nmsIou: Math.min(1, Math.max(0, Number(e.target.value))) })}
+                              helperText="Overlap at which duplicate detections, e.g. from neighbouring tiles, are merged."
+                              inputProps={{ min: 0, max: 1, step: 0.05 }}
+                              sx={{ mt: 2 }}
+                           />
+                           <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mt: 1 }}>
+                              <Typography variant="body2">Merge across labels</Typography>
+                              <Switch
+                                 checked={advanced.classAgnosticNms}
+                                 onChange={(e) => setAdv({ classAgnosticNms: e.target.checked })}
+                              />
+                           </Box>
+                           <Button size="small" sx={{ mt: 1 }} onClick={() => setAdvanced(INSID3_ADVANCED_DEFAULTS)}>
+                              Reset advanced settings
+                           </Button>
+                        </AccordionDetails>
+                     </Accordion>
+                  </>
+               ) : (<>
                <TextField
                   select
                   fullWidth
@@ -409,6 +659,7 @@ const Controls = (props: {
                      helperText="Controls how closely the mask contour follows object boundaries (0–1). Higher values produce finer, more detailed outlines; lower values give smoother, simplified shapes."
                      sx={{ mt: 2 }}
                   />
+               </>)}
             </DialogContent>
             <DialogActions>
                <Button
@@ -416,6 +667,7 @@ const Controls = (props: {
                      setOpenDialog(false);
                      setTool((prev) => (prev === "sam3" ? "none" : prev));
                      props.handleSAM3BoxPrediction && props.handleSAM3BoxPrediction(mode, false, "", [], false, 640, 0.3, 0.3);
+                     props.handleInsid3?.(null);
                      setLabelValue("");
                      setTextPrompts([]);
                   }}
@@ -424,7 +676,26 @@ const Controls = (props: {
                </Button>
                <Button variant="contained" onClick={() => {
                   setTool("sam3");
-                  props.handleSAM3BoxPrediction && props.handleSAM3BoxPrediction(mode, true, labelValue, textPrompts, isSAHIenabled, patchSize, detectionConfidence, maskPrecision, exemplarShape);
+                  if (isInsid3) {
+                     props.handleInsid3?.({
+                        mode: insid3Mode,
+                        label: labelValue,
+                        exemplarShape,
+                        minArea,
+                        isSahi: isSAHIenabled,
+                        tileSize: patchSize,
+                        advanced: {
+                           ...advanced,
+                           imageSize: toImageSize(advanced.imageSize),
+                           // INSID3 rejects tau <= 0; a cleared or out-of-range value falls back to its default.
+                           tau: advanced.tau !== undefined && advanced.tau > 0 ? Math.min(1, advanced.tau) : undefined,
+                           mergeThreshold: advanced.mergeThreshold === undefined ? undefined : Math.min(1, Math.max(0, advanced.mergeThreshold)),
+                           crfSize: advanced.crfSize && advanced.crfSize > 0 ? Math.round(advanced.crfSize) : undefined,
+                        },
+                     });
+                  } else {
+                     props.handleSAM3BoxPrediction && props.handleSAM3BoxPrediction(mode, true, labelValue, textPrompts, isSAHIenabled, patchSize, detectionConfidence, maskPrecision, exemplarShape);
+                  }
                   setOpenDialog(false);
                }}>
                   Enter

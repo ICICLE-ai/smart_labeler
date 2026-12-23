@@ -359,6 +359,7 @@ const ACTION_HANDLERS: Record<CanvasMode, CanvasActionHandler> = {
    [CanvasMode.SAM3_CLICK]: sam3ClickHandler,
    [CanvasMode.SAM3_TEXT]: selectionHandler,
    [CanvasMode.SAM3_EXEMPLAR]: selectionHandler,
+   [CanvasMode.INSID3_EXEMPLAR]: selectionHandler,
 };
 
 // ---------------------------------------------------------------------------
@@ -459,6 +460,19 @@ export const detectionEngine: CanvasEngine<Annotation> = {
             alert("SAM3 text prediction failed. Please try again.");
          })
          .finally(() => ctx.setIsSam3Loading(false));
+   },
+
+   fromDetections(detections, label) {
+      const stamp = Date.now();
+      return detections.map((p, i) => ({
+         id: `${stamp}-${i}`,
+         x: p.x_min,
+         y: p.y_min,
+         width: p.x_max - p.x_min,
+         height: p.y_max - p.y_min,
+         label: label || p.label,
+         score: p.confidence,
+      }));
    },
 
    runSam3Exemplar(box, ctx) {

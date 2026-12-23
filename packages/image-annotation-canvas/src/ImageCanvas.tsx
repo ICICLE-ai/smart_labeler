@@ -13,6 +13,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Controls from "./Controls";
 import { MAX_SCALE, SAM3_MODES, toExemplarBox } from "./utils";
 import { createFetchSam3Client } from "./sam3Client";
+import { annotationsToReferences, exemplarToReference, referencePayload, withoutDuplicates } from "./insid3";
 import { detectionEngine } from "./engines/detectionEngine";
 import { segmentationEngine } from "./engines/segmentationEngine";
 import {
@@ -22,6 +23,9 @@ import {
    type CanvasEngine,
    type EngineContext,
    type ExemplarShape,
+   type Insid3Client,
+   type Insid3Config,
+   type Insid3Reference,
    type Sam3Client,
    type Sam3Config,
 } from "./types";
@@ -78,6 +82,11 @@ interface ImageCanvasProps<T extends BaseAnnotation> {
    sam3Endpoint?: string;
    /** Custom SAM3 prediction backend. Overrides `sam3Endpoint` when provided. */
    sam3Client?: Sam3Client;
+   /**
+    * INSID3 backend (see `createFetchInsid3Client`). When given, the AI-assisted
+    * annotation dialog offers INSID3 next to SAM3, run on this same image.
+    */
+   insid3Client?: Insid3Client;
    /**
     * Label pre-selected by the consumer for anything drawn from now on. When set,
     * new annotations take it immediately and the "New annotation" label prompt is
@@ -138,6 +147,7 @@ function ImageCanvasInner<T extends BaseAnnotation>(props: ImageCanvasProps<T>) 
    const [exemplarEngine, setExemplarEngine] = useState<CanvasEngine<any>>(detectionEngine);
    const [exemplarEngineState, setExemplarEngineState] = useState<any>(() => detectionEngine.createInitialEngineState());
    const [pendingExemplar, setPendingExemplar] = useState<any>(null);
+   const [insid3Config, setInsid3Config] = useState<Insid3Config | null>(null);
    const [lineWidth, setLineWidth] = useState<number>(8);
    // Label badges/text default to hidden — only boxes/masks render until the user opts in.
    const [showLabels, setShowLabels] = useState<boolean>(false);
@@ -148,7 +158,7 @@ function ImageCanvasInner<T extends BaseAnnotation>(props: ImageCanvasProps<T>) 
    );
 
    const isCanvasActive = activeMode !== CanvasMode.NONE;
-   const isExemplarMode = activeMode === CanvasMode.SAM3_EXEMPLAR;
+   const isExemplarMode = activeMode === CanvasMode.SAM3_EXEMPLAR || activeMode === CanvasMode.INSID3_EXEMPLAR;
 
    // ---------------------------------------------------------------------------
    // Effects – image loading, prop sync, filtering
@@ -241,7 +251,7 @@ function ImageCanvasInner<T extends BaseAnnotation>(props: ImageCanvasProps<T>) 
             window.dispatchEvent(new Event("canvas-escape-pressed"));
          } else if (e.key === "Enter" && activeMode === CanvasMode.DRAWING) {
             engine.onDrawingEnterKey?.(buildContext());
-         } else if (e.key === "Enter" && activeMode === CanvasMode.SAM3_EXEMPLAR) {
+         } else if (e.key === "Enter" && isExemplarMode) {
             exemplarEngine.onDrawingEnterKey?.(buildExemplarContext());
          }
       };
@@ -361,7 +371,76 @@ function ImageCanvasInner<T extends BaseAnnotation>(props: ImageCanvasProps<T>) 
       openLabelDialog: (drawn: any) => setPendingExemplar(drawn),
    });
 
+   /**
+    * Runs INSID3 on this image with the given references, and hands what it finds
+    * to `onAddition` like SAM3 results. Objects already annotated here are left
+    * out: INSID3 finds its references again, and those need no second copy.
+    */
+   const runInsid3 = (references: Insid3Reference[], cfg: Insid3Config) => {
+      const client = props.insid3Client;
+      if (!client || !engine.fromDetections) return;
+      const source = cfg.mode === "exemplar" ? "insid3-exemplar" : "insid3-annotations";
+      // An exemplar names its results; references bring their own labels.
+      const label = cfg.mode === "exemplar" ? cfg.label.trim() || "Exemplar" : undefined;
+      setIsSam3Loading(true);
+      client
+         .predictReference(referencePayload(buildContext(), references, cfg))
+         .then((res) => {
+            res?.warnings?.forEach((w) => console.info("INSID3:", w));
+            const all = res?.bboxes ?? [];
+            const found = withoutDuplicates(all, props.annotations);
+            const added = engine.fromDetections!(found, label);
+            if (!added.length) {
+               alert(all.length ? "INSID3 found only objects that are already annotated." : "INSID3 found no similar objects.");
+               return;
+            }
+            props.onAddition?.(added, source);
+         })
+         .catch((err: any) => {
+            console.error("INSID3 prediction failed:", err);
+            alert(`INSID3 prediction failed: ${err.message}`);
+         })
+         .finally(() => setIsSam3Loading(false));
+   };
+
+   const startInsid3 = (cfg: Insid3Config | null) => {
+      setEngineState(engine.createInitialEngineState());
+      setPendingExemplar(null);
+      setInsid3Config(cfg);
+      if (!cfg) {
+         setActiveMode(CanvasMode.NONE);
+         return;
+      }
+      if (cfg.mode === "exemplar") {
+         const next: CanvasEngine<any> = cfg.exemplarShape === "mask" ? segmentationEngine : detectionEngine;
+         setExemplarEngine(next);
+         setExemplarEngineState(next.createInitialEngineState());
+         setActiveMode(CanvasMode.INSID3_EXEMPLAR);
+         return;
+      }
+      setActiveMode(CanvasMode.NONE);
+      const only = cfg.label.trim();
+      const references = annotationsToReferences(props.annotations.filter((a) => !only || a.label === only));
+      if (!references.length) {
+         alert(only
+            ? `There are no "${only}" annotations on this image to use as references.`
+            : "Annotate at least one object on this image first: INSID3 finds the objects like it.");
+         return;
+      }
+      runInsid3(references, cfg);
+   };
+
    const submitExemplar = () => {
+      if (activeMode === CanvasMode.INSID3_EXEMPLAR && insid3Config) {
+         const reference = exemplarToReference(pendingExemplar, insid3Config.label.trim() || "object", naturalWidth, naturalHeight);
+         if (!reference) {
+            alert("That exemplar has no area. Please draw it again.");
+            return;
+         }
+         runInsid3([reference], insid3Config);
+         setPendingExemplar(null);
+         return;
+      }
       const box = toExemplarBox(pendingExemplar, naturalWidth, naturalHeight);
       if (!box) {
          alert("That exemplar has no area. Please draw it again.");
@@ -382,7 +461,7 @@ function ImageCanvasInner<T extends BaseAnnotation>(props: ImageCanvasProps<T>) 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
       engine.draw(ctx, { annotations, generatedAnnotations, selectedId, selectedIds, engineState, activeMode, lineWidth, showLabels });
-      if (activeMode === CanvasMode.SAM3_EXEMPLAR) {
+      if (activeMode === CanvasMode.SAM3_EXEMPLAR || activeMode === CanvasMode.INSID3_EXEMPLAR) {
          // A finished exemplar shows as a generated annotation, which is how the
          // canvas already marks something that is not part of the saved set.
          const drawn = pendingExemplar && exemplarEngine.createFromDialog(pendingExemplar, "Exemplar", []);
@@ -577,6 +656,8 @@ function ImageCanvasInner<T extends BaseAnnotation>(props: ImageCanvasProps<T>) 
                         }}
                         sam3loading={isSam3Loading}
                         isExemplarAvailable={Boolean(sam3Client.predictExemplar && engine.runSam3Exemplar)}
+                        isInsid3Available={Boolean(props.insid3Client && engine.fromDetections)}
+                        handleInsid3={startInsid3}
                         hasPendingExemplar={isExemplarMode && Boolean(pendingExemplar)}
                         onSubmitExemplar={submitExemplar}
                         lineWidth={lineWidth}
