@@ -26,15 +26,31 @@ export function createFetchInsid3Client(baseUrl: string, tapisToken: string): In
             body: JSON.stringify(payload),
          });
          if (!response.ok) {
-            const detail = await response.json().then((b) => b?.detail).catch(() => null);
-            throw new Error(
-               !detail ? `INSID3 prediction failed (${response.status})`
-                  : typeof detail === "string" ? detail : JSON.stringify(detail),
-            );
+            const body = await response.json().catch(() => null);
+            throw new Error(insid3ErrorText(response.status, body));
          }
          return response.json();
       },
    };
+}
+
+/**
+ * A readable message for an INSID3 error body. INSID3 sends `message` plus
+ * `suggestions` (what to change, e.g. a smaller image size when the GPU runs
+ * out of memory); older errors have only `detail`, and validation errors a list.
+ */
+export function insid3ErrorText(status: number, body: any): string {
+   if (body?.message && Array.isArray(body.suggestions) && body.suggestions.length) {
+      return `${body.message}\n\nWhat to change:\n${body.suggestions.map((s: string) => `• ${s}`).join("\n")}`;
+   }
+   const detail = body?.detail;
+   if (typeof detail === "string" && detail) return detail;
+   if (Array.isArray(detail)) {
+      return detail
+         .map((d: any) => `${(d?.loc ?? []).filter((x: any) => x !== "body").join(".")}: ${d?.msg ?? JSON.stringify(d)}`)
+         .join("\n");
+   }
+   return detail ? JSON.stringify(detail) : `INSID3 prediction failed (${status})`;
 }
 
 const isPolygon = (a: BaseAnnotation): a is SegmentationAnnotation =>
@@ -133,16 +149,26 @@ export function referencePayload(
    config: Insid3Config,
 ): Insid3ReferencePayload {
    const fileName = ctx.fileName ?? "";
+   const adv = config.advanced;
    return {
       image_path: fileName,
       image_id: fileName.substring(fileName.lastIndexOf("/") + 1, fileName.lastIndexOf(".")) || "image_0",
       pipe_id: ctx.pipeId || "0",
       system_id: ctx.systemId || "pitzer-tapis",
       references,
-      reference_box_masks: "sam3",
+      reference_box_masks: adv.referenceBoxMasks,
       min_area: config.minArea,
       is_sahi: config.isSahi,
       ...(config.isSahi && config.tileSize ? { tile_size: config.tileSize } : {}),
+      overlap_ratio: adv.overlapRatio,
+      nms_iou: adv.nmsIou,
+      class_agnostic_nms: adv.classAgnosticNms,
+      max_shots: adv.maxShots,
       include_segmentation: true,
+      ...(adv.imageSize ? { image_size: adv.imageSize } : {}),
+      ...(adv.tau !== undefined ? { tau: adv.tau } : {}),
+      ...(adv.mergeThreshold !== undefined ? { merge_threshold: adv.mergeThreshold } : {}),
+      ...(adv.maskRefiner ? { mask_refiner: adv.maskRefiner } : {}),
+      ...(adv.maskRefiner === "crf" && adv.crfSize ? { crf_size: adv.crfSize } : {}),
    };
 }

@@ -118,7 +118,17 @@ export interface Insid3ReferencePayload {
    min_area: number;
    is_sahi: boolean;
    tile_size?: number;
+   overlap_ratio: number;
+   nms_iou: number;
+   class_agnostic_nms: boolean;
+   max_shots: number;
    include_segmentation: boolean;
+   // Tuning: omitted fields use the INSID3 deployment's defaults.
+   image_size?: number;
+   tau?: number;
+   merge_threshold?: number;
+   mask_refiner?: "bilinear" | "crf";
+   crf_size?: number;
 }
 
 /** One object in INSID3's SAM3-style response. `confidence` is a 0–1 similarity, not a probability. */
@@ -142,6 +152,40 @@ export interface Insid3Client {
  */
 export type Insid3Mode = "exemplar" | "annotations";
 
+/**
+ * INSID3's zero-shot annotation settings beyond the basics. The tuning fields
+ * (image size to CRF size) are optional: left unset, the service uses its own
+ * deployment defaults, so the dialog never pins a value nobody chose.
+ */
+export interface Insid3Advanced {
+   /** Square resolution INSID3 runs at; a multiple of 16. */
+   imageSize?: number;
+   /** Clustering threshold; lower splits objects finer. */
+   tau?: number;
+   /** Higher keeps fewer, stronger matches. */
+   mergeThreshold?: number;
+   /** `crf` snaps mask borders to image edges (slower). */
+   maskRefiner?: "bilinear" | "crf";
+   crfSize?: number;
+   /** How a box example becomes a mask: SAM3 traces the object, or the filled box. */
+   referenceBoxMasks: "sam3" | "box";
+   maxShots: number;
+   /** Overlap between SAHI tiles. */
+   overlapRatio: number;
+   /** Overlap at which detections from neighbouring tiles merge. */
+   nmsIou: number;
+   classAgnosticNms: boolean;
+}
+
+/** The request model's own defaults; the tuning fields stay unset. */
+export const INSID3_ADVANCED_DEFAULTS: Insid3Advanced = {
+   referenceBoxMasks: "sam3",
+   maxShots: 16,
+   overlapRatio: 0.2,
+   nmsIou: 0.5,
+   classAgnosticNms: false,
+};
+
 export interface Insid3Config {
    mode: Insid3Mode;
    /** Exemplar: label for the results. Annotations: only use this label (blank = every label). */
@@ -150,6 +194,7 @@ export interface Insid3Config {
    minArea: number;
    isSahi: boolean;
    tileSize: number;
+   advanced: Insid3Advanced;
 }
 
 // ---------------------------------------------------------------------------
